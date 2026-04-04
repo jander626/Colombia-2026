@@ -1,0 +1,166 @@
+import asyncio
+from datetime import datetime
+import pytz
+from telegram import Bot
+from telegram.error import TelegramError
+from database.db import get_db
+from database.models import Alert, Prediction, Match
+from database.queries import get_todays_value_bets, alert_already_sent
+from models.kelly import KellyCriterion
+from config import TELEGRAM_TOKEN, TELEGRAM_CHAT_ID, DEFAULT_BANKROLL, KELLY_FRACTION, MAX_STAKE_PCT
+from utils.logger import log
+
+BOGOTA_TZ = pytz.timezone("America/Bogota")
+
+MARKET_NAMES = {
+    "over_2.5": "Over 2.5 Goles ⬆️",
+    "under_2.5": "Under 2.5 Goles ⬇️",
+    "btts_yes": "Ambos Anotan (BTTS) ✅",
+    "btts_no": "NO Ambos Anotan ❌",
+    "home_win": "Victoria Local 🏠",
+    "draw": "Empate 🤝",
+    "away_win": "Victoria Visitante ✈️",
+}
+
+kelly = KellyCriterion(fraction=KELLY_FRACTION, max_stake_pct=MAX_STAKE_PCT)
+
+
+def format_value_bet_alert(match: Match, prediction: Prediction, bankroll: float = DEFAULT_BANKROLL) -> str:
+    """Genera mensaje de alerta formateado para Telegram (HTML)."""
+    kelly_info = kelly.calculate_stake(
+        model_prob=prediction.model_probability,
+        decimal_odds=prediction.best_odds or 2.0,
+        bankroll=bankroll,
+    )
+
+    market_label = MARKET_NAMES.get(prediction.market, prediction.market)
+
+    # Convertir fecha a hora Colombia
+    match_date = match.match_date
+    if match_date.tzinfo is not None:
+        match_date_col = match_date.astimezone(BOGOTA_TZ)
+    else:
+        match_date_col = BOGOTA_TZ.localize(match_date)
+
+    date_str = match_date_col.strftime("%A %d %b %Y — %I:%M %p COL")
+
+    implied_prob = 1 / (prediction.best_odds or 2.0)
+
+    msg = (
+        f"🎯 <b>VALUE BET DETECTADA</b>\n\n"
+        f"⚽ {match.league}\n"
+        f"🏟️ {match.home_team} vs {match.away_team}\n"
+        f"📅 {date_str}\n\n"
+        f"📊 <b>Mercado:</b> {market_label}\n"
+        f"📈 <b>Cuota referencia ({prediction.bookmaker or 'N/A'}):</b> {prediction.best_odds:.2f}\n"
+        f"🤖 <b>Prob. modelo:</b> {prediction.model_probability * 100:.1f}%\n"
+        f"💹 <b>Prob. implícita cuota:</b> {implied_prob * 100:.1f}%\n"
+        f"✅ <b>Edge estimado:</b> +{prediction.edge * 100:.1f}%\n\n"
+        f"💰 <b>Stake sugerido (Quarter Kelly):</b> {kelly_info['stake_pct']}% del bankroll\n"
+        f"   → Con bankroll ${bankroll:,.0f} COP → apostar ${kelly_info['stake_amount']:,} COP\n\n"
+        f"⚠️ <i>Verificar cuota actual en Betplay/Wplay antes de apostar</i>\n"
+        f"🔗 <i>Edge mínimo recomendado: 5%</i>"
+    )
+    return msg
+
+
+def format_no_bets_message() -> str:
+    return (
+        "📭 <b>Sin value bets hoy</b>\n\n"
+        "No se detectaron oportunidades con edge ≥ 5% para los partidos de hoy.\n"
+        "Se revisarán de nuevo a las 2:30 PM COL."
+    )
+
+
+async def send_telegram_message(text: str, parse_mode: str = "HTML") -> int | None:
+    """Envía un mensaje por Telegram y retorna el message_id."""
+    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
+        log.warning("Telegram no configurado (TELEGRAM_TOKEN o TELEGRAM_CHAT_ID vacíos).")
+        return None
+
+    bot = Bot(token=TELEGRAM_TOKEN)
+    try:
+        message = await bot.send_message(
+            chat_id=TELEGRAM_CHAT_ID,
+            text=text,
+            parse_mode=parse_mode,
+        )
+        log.info(f"Mensaje enviado a Telegram (id={message.message_id})")
+        return message.message_id
+    except TelegramError as e:
+        log.error(f"Error enviando mensaje Telegram: {e}")
+        return None
+
+
+def send_message_sync(text: str, parse_mode: str = "HTML") -> int | None:
+    """Wrapper síncrono para enviar mensajes."""
+    return asyncio.run(send_telegram_message(text, parse_mode))
+
+
+def send_daily_alerts(bankroll: float = DEFAULT_BANKROLL):
+    """Job principal: envía alertas de value bets del día."""
+    log.info("Enviando alertas diarias de value bets...")
+
+    with get_db() as db:
+        value_bets = get_todays_value_bets(db)
+
+        if not value_bets:
+            msg = format_no_bets_message()
+            msg_id = send_message_sync(msg)
+            log.info("Mensaje 'sin value bets' enviado.")
+            return 0
+
+        sent = 0
+        for prediction, match in value_bets:
+            if alert_already_sent(db, prediction.id):
+                log.debug(f"Alerta ya enviada para predicción {prediction.id}, saltando.")
+                continue
+
+            text = format_value_bet_alert(match, prediction, bankroll)
+            msg_id = send_message_sync(text)
+
+            # Registrar alerta enviada
+            alert = Alert(
+                prediction_id=prediction.id,
+                match_id=match.id,
+                message_text=text,
+                telegram_message_id=msg_id,
+            )
+            db.add(alert)
+            sent += 1
+
+        log.info(f"Alertas enviadas: {sent}")
+        return sent
+
+
+def send_weekly_report():
+    """Envía resumen semanal de rendimiento."""
+    from database.queries import get_roi_stats, get_roi_by_league
+
+    with get_db() as db:
+        stats = get_roi_stats(db)
+        by_league = get_roi_by_league(db)
+
+    if stats["total_bets"] == 0:
+        msg = "📊 <b>Resumen Semanal</b>\n\nAún no hay apuestas registradas esta semana."
+        send_message_sync(msg)
+        return
+
+    league_lines = ""
+    for league, s in by_league.items():
+        emoji = "🟢" if s["roi"] >= 0 else "🔴"
+        league_lines += f"  {emoji} {league}: {s['roi']:+.1f}% ROI ({s['bets']} apuestas)\n"
+
+    msg = (
+        f"📊 <b>Resumen Semanal</b>\n\n"
+        f"📈 <b>Rendimiento general</b>\n"
+        f"  Total apuestas: {stats['total_bets']}\n"
+        f"  Ganadas: {stats['wins']} | Perdidas: {stats['losses']}\n"
+        f"  Win rate: {stats['win_rate']:.1f}%\n"
+        f"  Total apostado: ${stats['total_staked']:,.0f} COP\n"
+        f"  Ganancia/Pérdida: ${stats['total_pl']:+,.0f} COP\n"
+        f"  ROI: {stats['roi']:+.2f}%\n\n"
+        f"🏆 <b>Por liga</b>\n{league_lines}"
+    )
+    send_message_sync(msg)
+    log.info("Resumen semanal enviado.")

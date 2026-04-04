@@ -1,0 +1,356 @@
+from telegram import Update
+from telegram.ext import Application, CommandHandler, ContextTypes, ConversationHandler, MessageHandler, filters
+from database.db import get_db
+from database.models import UserBet, Prediction, Match
+from database.queries import get_todays_value_bets, get_roi_stats, get_roi_by_league
+from bot.alerts import format_value_bet_alert, MARKET_NAMES
+from config import DEFAULT_BANKROLL, TELEGRAM_TOKEN
+from utils.logger import log
+
+# Estados para ConversationHandler
+REGISTRAR_PREDICTION, REGISTRAR_MONTO, REGISTRAR_CUOTA, REGISTRAR_BOOKMAKER = range(4)
+RESULTADO_BET, RESULTADO_VALOR = range(4, 6)
+BANKROLL_VALOR = 6
+
+# Bankroll en memoria (persiste por sesión)
+_user_bankroll: dict[int, float] = {}
+
+
+def get_bankroll(user_id: int) -> float:
+    return _user_bankroll.get(user_id, DEFAULT_BANKROLL)
+
+
+async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = (
+        "🤖 <b>BetCol — Bot de Análisis de Apuestas</b>\n\n"
+        "Analizo partidos de fútbol con el modelo Dixon-Coles y te envío "
+        "alertas cuando encuentro <b>value bets</b> con edge ≥ 5%.\n\n"
+        "⚠️ <b>Importante:</b> Este bot NUNCA apuesta automáticamente. "
+        "Siempre verificas la cuota en Betplay/Wplay antes de apostar.\n\n"
+        "<b>Comandos disponibles:</b>\n"
+        "/hoy — Value bets detectadas hoy\n"
+        "/stats — Estadísticas generales\n"
+        "/roi — ROI detallado por liga\n"
+        "/registrar — Registrar una apuesta realizada\n"
+        "/resultado — Registrar resultado de una apuesta\n"
+        "/bankroll — Configurar tu bankroll actual\n\n"
+        "📊 Mercados: Over/Under 2.5 | BTTS | 1X2\n"
+        "⚽ Ligas: Premier League, La Liga, Serie A, Bundesliga, Ligue 1"
+    )
+    await update.message.reply_text(msg, parse_mode="HTML")
+
+
+async def cmd_hoy(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    bankroll = get_bankroll(user_id)
+
+    with get_db() as db:
+        value_bets = get_todays_value_bets(db)
+
+    if not value_bets:
+        await update.message.reply_text(
+            "📭 <b>Sin value bets hoy</b>\n\nNo se detectaron oportunidades con edge ≥ 5% para hoy.",
+            parse_mode="HTML",
+        )
+        return
+
+    await update.message.reply_text(
+        f"🎯 <b>{len(value_bets)} value bet(s) para hoy:</b>",
+        parse_mode="HTML",
+    )
+
+    with get_db() as db:
+        for prediction, match in value_bets:
+            msg = format_value_bet_alert(match, prediction, bankroll)
+            await update.message.reply_text(msg, parse_mode="HTML")
+
+
+async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    with get_db() as db:
+        stats = get_roi_stats(db)
+
+    if stats["total_bets"] == 0:
+        await update.message.reply_text(
+            "📊 Aún no hay apuestas registradas.\nUsa /registrar para añadir una.",
+            parse_mode="HTML",
+        )
+        return
+
+    emoji_roi = "🟢" if stats["roi"] >= 0 else "🔴"
+    msg = (
+        f"📊 <b>Estadísticas generales</b>\n\n"
+        f"Total apuestas: <b>{stats['total_bets']}</b>\n"
+        f"✅ Ganadas: {stats['wins']} | ❌ Perdidas: {stats['losses']}\n"
+        f"Win rate: <b>{stats['win_rate']:.1f}%</b>\n\n"
+        f"💰 Total apostado: ${stats['total_staked']:,.0f} COP\n"
+        f"📈 Ganancia/Pérdida: ${stats['total_pl']:+,.0f} COP\n"
+        f"{emoji_roi} ROI: <b>{stats['roi']:+.2f}%</b>"
+    )
+    await update.message.reply_text(msg, parse_mode="HTML")
+
+
+async def cmd_roi(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    with get_db() as db:
+        by_league = get_roi_by_league(db)
+
+    if not by_league:
+        await update.message.reply_text("Sin datos de ROI por liga aún.", parse_mode="HTML")
+        return
+
+    lines = ["📊 <b>ROI por liga</b>\n"]
+    for league, s in sorted(by_league.items(), key=lambda x: x[1]["roi"], reverse=True):
+        emoji = "🟢" if s["roi"] >= 0 else "🔴"
+        lines.append(
+            f"{emoji} <b>{league}</b>\n"
+            f"   ROI: {s['roi']:+.1f}% | Win rate: {s['win_rate']:.1f}%\n"
+            f"   Apuestas: {s['bets']} | P/L: ${s['pl']:+,.0f} COP\n"
+        )
+
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+
+# --- Conversación: registrar apuesta ---
+
+async def cmd_registrar(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    with get_db() as db:
+        value_bets = get_todays_value_bets(db)
+
+    if not value_bets:
+        await update.message.reply_text(
+            "No hay value bets activas hoy para registrar.\n"
+            "Puedes registrar igualmente enviando el ID de predicción si lo tienes."
+        )
+        context.user_data["bets_list"] = []
+    else:
+        lines = ["<b>Value bets activas (selecciona el número):</b>\n"]
+        bets_list = []
+        for i, (pred, match) in enumerate(value_bets, 1):
+            market = MARKET_NAMES.get(pred.market, pred.market)
+            lines.append(f"{i}. {match.home_team} vs {match.away_team} — {market} @ {pred.best_odds:.2f}")
+            bets_list.append(pred.id)
+        context.user_data["bets_list"] = bets_list
+        await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+    await update.message.reply_text("Ingresa el número de la apuesta (o el ID de predicción directo):")
+    return REGISTRAR_PREDICTION
+
+
+async def registrar_prediction(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text.strip()
+    bets_list = context.user_data.get("bets_list", [])
+
+    try:
+        idx = int(text)
+        if bets_list and 1 <= idx <= len(bets_list):
+            context.user_data["prediction_id"] = bets_list[idx - 1]
+        else:
+            context.user_data["prediction_id"] = idx
+    except ValueError:
+        await update.message.reply_text("Ingresa un número válido.")
+        return REGISTRAR_PREDICTION
+
+    await update.message.reply_text("¿Cuánto apostaste? (monto en COP, ej: 50000)")
+    return REGISTRAR_MONTO
+
+
+async def registrar_monto(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        monto = float(update.message.text.strip().replace(",", "").replace(".", ""))
+        context.user_data["stake"] = monto
+    except ValueError:
+        await update.message.reply_text("Ingresa un monto numérico válido (ej: 50000).")
+        return REGISTRAR_MONTO
+
+    await update.message.reply_text("¿A qué cuota apostaste? (ej: 1.95)")
+    return REGISTRAR_CUOTA
+
+
+async def registrar_cuota(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        cuota = float(update.message.text.strip().replace(",", "."))
+        context.user_data["odds"] = cuota
+    except ValueError:
+        await update.message.reply_text("Ingresa una cuota válida (ej: 1.95).")
+        return REGISTRAR_CUOTA
+
+    await update.message.reply_text("¿En qué bookmaker? (ej: Betplay, Wplay, otro)")
+    return REGISTRAR_BOOKMAKER
+
+
+async def registrar_bookmaker(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    bookmaker = update.message.text.strip()
+    prediction_id = context.user_data.get("prediction_id")
+    stake = context.user_data.get("stake")
+    odds = context.user_data.get("odds")
+
+    with get_db() as db:
+        pred = db.query(Prediction).filter(Prediction.id == prediction_id).first()
+        if not pred:
+            await update.message.reply_text(f"No encontré predicción con ID {prediction_id}.")
+            return ConversationHandler.END
+
+        bet = UserBet(
+            prediction_id=pred.id,
+            match_id=pred.match_id,
+            stake_amount=stake,
+            odds_taken=odds,
+            bookmaker=bookmaker,
+            result="pending",
+        )
+        db.add(bet)
+        db.flush()
+        bet_id = bet.id
+
+    await update.message.reply_text(
+        f"✅ Apuesta registrada (ID: {bet_id})\n"
+        f"Monto: ${stake:,.0f} COP @ {odds:.2f} en {bookmaker}\n\n"
+        "Usa /resultado cuando conozcas el resultado.",
+        parse_mode="HTML",
+    )
+    return ConversationHandler.END
+
+
+async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("Operación cancelada.")
+    return ConversationHandler.END
+
+
+# --- Conversación: registrar resultado ---
+
+async def cmd_resultado(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    with get_db() as db:
+        pending = db.query(UserBet).filter(UserBet.result == "pending").all()
+        if not pending:
+            await update.message.reply_text("No tienes apuestas pendientes de resultado.")
+            return ConversationHandler.END
+
+        lines = ["<b>Apuestas pendientes:</b>\n"]
+        ids = []
+        for bet in pending:
+            match = db.query(Match).filter(Match.id == bet.match_id).first()
+            match_str = f"{match.home_team} vs {match.away_team}" if match else "Partido desconocido"
+            lines.append(f"{bet.id}. {match_str} — ${bet.stake_amount:,.0f} @ {bet.odds_taken:.2f}")
+            ids.append(bet.id)
+        context.user_data["pending_ids"] = ids
+
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+    await update.message.reply_text("Ingresa el ID de la apuesta:")
+    return RESULTADO_BET
+
+
+async def resultado_bet(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        bet_id = int(update.message.text.strip())
+        context.user_data["bet_id"] = bet_id
+    except ValueError:
+        await update.message.reply_text("Ingresa un ID numérico.")
+        return RESULTADO_BET
+
+    await update.message.reply_text("Resultado: escribe 'win', 'loss' o 'void'")
+    return RESULTADO_VALOR
+
+
+async def resultado_valor(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    resultado = update.message.text.strip().lower()
+    if resultado not in ("win", "loss", "void"):
+        await update.message.reply_text("Escribe 'win', 'loss' o 'void'.")
+        return RESULTADO_VALOR
+
+    bet_id = context.user_data.get("bet_id")
+
+    with get_db() as db:
+        bet = db.query(UserBet).filter(UserBet.id == bet_id).first()
+        if not bet:
+            await update.message.reply_text(f"No encontré apuesta con ID {bet_id}.")
+            return ConversationHandler.END
+
+        bet.result = resultado
+        if resultado == "win":
+            bet.profit_loss = bet.stake_amount * (bet.odds_taken - 1)
+            pl_str = f"+${bet.profit_loss:,.0f} COP"
+        elif resultado == "loss":
+            bet.profit_loss = -bet.stake_amount
+            pl_str = f"-${bet.stake_amount:,.0f} COP"
+        else:
+            bet.profit_loss = 0
+            pl_str = "devuelto"
+
+    emoji = "✅" if resultado == "win" else ("❌" if resultado == "loss" else "↩️")
+    await update.message.reply_text(
+        f"{emoji} Resultado registrado: <b>{resultado.upper()}</b>\nP/L: {pl_str}",
+        parse_mode="HTML",
+    )
+    return ConversationHandler.END
+
+
+# --- Bankroll ---
+
+async def cmd_bankroll(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    current = get_bankroll(user_id)
+    await update.message.reply_text(
+        f"Tu bankroll actual es <b>${current:,.0f} COP</b>.\n\nIngresa el nuevo monto:",
+        parse_mode="HTML",
+    )
+    return BANKROLL_VALOR
+
+
+async def bankroll_valor(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    try:
+        valor = float(update.message.text.strip().replace(",", "").replace(".", ""))
+        _user_bankroll[user_id] = valor
+        await update.message.reply_text(
+            f"✅ Bankroll actualizado a <b>${valor:,.0f} COP</b>",
+            parse_mode="HTML",
+        )
+    except ValueError:
+        await update.message.reply_text("Ingresa un monto numérico (ej: 500000).")
+    return ConversationHandler.END
+
+
+def build_application() -> Application:
+    """Construye y configura la aplicación de Telegram."""
+    app = Application.builder().token(TELEGRAM_TOKEN).build()
+
+    # Comandos simples
+    app.add_handler(CommandHandler("start", cmd_start))
+    app.add_handler(CommandHandler("hoy", cmd_hoy))
+    app.add_handler(CommandHandler("stats", cmd_stats))
+    app.add_handler(CommandHandler("roi", cmd_roi))
+
+    # Conversación: registrar apuesta
+    registrar_conv = ConversationHandler(
+        entry_points=[CommandHandler("registrar", cmd_registrar)],
+        states={
+            REGISTRAR_PREDICTION: [MessageHandler(filters.TEXT & ~filters.COMMAND, registrar_prediction)],
+            REGISTRAR_MONTO: [MessageHandler(filters.TEXT & ~filters.COMMAND, registrar_monto)],
+            REGISTRAR_CUOTA: [MessageHandler(filters.TEXT & ~filters.COMMAND, registrar_cuota)],
+            REGISTRAR_BOOKMAKER: [MessageHandler(filters.TEXT & ~filters.COMMAND, registrar_bookmaker)],
+        },
+        fallbacks=[CommandHandler("cancel", cancel)],
+    )
+    app.add_handler(registrar_conv)
+
+    # Conversación: registrar resultado
+    resultado_conv = ConversationHandler(
+        entry_points=[CommandHandler("resultado", cmd_resultado)],
+        states={
+            RESULTADO_BET: [MessageHandler(filters.TEXT & ~filters.COMMAND, resultado_bet)],
+            RESULTADO_VALOR: [MessageHandler(filters.TEXT & ~filters.COMMAND, resultado_valor)],
+        },
+        fallbacks=[CommandHandler("cancel", cancel)],
+    )
+    app.add_handler(resultado_conv)
+
+    # Conversación: bankroll
+    bankroll_conv = ConversationHandler(
+        entry_points=[CommandHandler("bankroll", cmd_bankroll)],
+        states={
+            BANKROLL_VALOR: [MessageHandler(filters.TEXT & ~filters.COMMAND, bankroll_valor)],
+        },
+        fallbacks=[CommandHandler("cancel", cancel)],
+    )
+    app.add_handler(bankroll_conv)
+
+    return app
