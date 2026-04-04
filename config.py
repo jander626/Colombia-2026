@@ -1,7 +1,11 @@
 import os
-from dotenv import load_dotenv
+from pathlib import Path
 
-load_dotenv()
+# Cargar .env solo en desarrollo local (en Railway las variables vienen de os.environ)
+_env_file = Path(__file__).parent / ".env"
+if _env_file.exists():
+    from dotenv import load_dotenv
+    load_dotenv(dotenv_path=_env_file, override=False)
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")

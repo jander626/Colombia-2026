@@ -23,7 +23,7 @@ def main():
 
     # Validar configuración mínima
     if not TELEGRAM_TOKEN:
-        log.error("TELEGRAM_TOKEN no configurado. Revisa tu archivo .env")
+        log.error("TELEGRAM_TOKEN no configurado. Agrega la variable de entorno TELEGRAM_TOKEN.")
         sys.exit(1)
 
     # Inicializar base de datos
