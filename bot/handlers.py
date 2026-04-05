@@ -400,7 +400,7 @@ def _compute_analysis(only_today: bool) -> dict:
     import pytz
     from database.models import Match
     from database.queries import get_upcoming_matches
-    from data.odds_api import get_best_odds_by_market, fetch_and_save_all_odds
+    from data.odds_api import get_best_odds_by_market
     from models.poisson_model import DixonColesModel
     from config import MIN_EDGE
 
@@ -424,14 +424,11 @@ def _compute_analysis(only_today: bool) -> dict:
         ("away_win", "1x2_away"),
     ]
 
-    # 1. Actualizar cuotas (siempre completa todas las ligas aunque alguna falle)
-    fetch_summary = {"ok": [], "failed": [], "total": 0}
-    try:
-        fetch_summary = fetch_and_save_all_odds()
-    except Exception as e:
-        log.warning(f"[ANALIZAR] fetch_odds falló completamente: {e}")
+    # Las cuotas ya están en la DB (descargadas por el scheduler y el bootstrap).
+    # NO se llama a fetch_and_save_all_odds() aquí para evitar conflictos de
+    # escritura concurrente en SQLite con el scheduler/bootstrap.
 
-    # 2. Cargar históricos e IDs de partidos próximos (sesión corta, sin entrenar modelo)
+    # 1. Cargar históricos e IDs de partidos próximos (sesión corta, sin entrenar modelo)
     with get_db() as db:
         historical = (
             db.query(Match)
@@ -544,7 +541,6 @@ def _compute_analysis(only_today: bool) -> dict:
         "matches_sin_cuotas": matches_sin_cuotas,
         "n_historical": n_historical,
         "min_edge": MIN_EDGE,
-        "fetch_summary": fetch_summary,
     }
 
 
@@ -558,19 +554,29 @@ async def _run_analysis(update: Update, only_today: bool = False):
     scope = "hoy" if only_today else "próximos 3 días"
     await update.message.reply_text(
         f"⚙️ <b>Analizando partidos ({scope})...</b>\n"
-        "Descargando cuotas y entrenando modelo en background.\n"
-        "Te aviso cuando termine (puede tardar 1-3 min).",
+        "Entrenando modelo Dixon-Coles, espera ~30 segundos.",
         parse_mode="HTML",
     )
 
     # Todo el cómputo pesado corre en un thread del pool — no bloquea asyncio
     try:
-        data = await asyncio.to_thread(_compute_analysis, only_today)
-    except Exception as e:
-        log.error(f"[ANALIZAR] Excepción no capturada en _compute_analysis: {e}", exc_info=True)
+        data = await asyncio.wait_for(
+            asyncio.to_thread(_compute_analysis, only_today),
+            timeout=120.0,
+        )
+    except asyncio.TimeoutError:
+        log.error("[ANALIZAR] Timeout: _compute_analysis tardó más de 120 segundos.")
         await update.message.reply_text(
-            f"❌ <b>Error interno al analizar</b>\n\n<code>{type(e).__name__}: {e}</code>\n\n"
-            "Revisa los logs o usa /diagnostico para verificar el estado.",
+            "⏱️ <b>Timeout</b>: el análisis tardó demasiado (>2 min).\n"
+            "El modelo puede estar ocupado con otra tarea. Intenta en 1 minuto.",
+            parse_mode="HTML",
+        )
+        return
+    except Exception as e:
+        log.error(f"[ANALIZAR] Excepción en _compute_analysis: {e}", exc_info=True)
+        await update.message.reply_text(
+            f"❌ <b>Error al analizar</b>\n\n<code>{type(e).__name__}: {e}</code>\n\n"
+            "Usa /diagnostico para verificar el estado del sistema.",
             parse_mode="HTML",
         )
         return
@@ -594,16 +600,12 @@ async def _run_analysis(update: Update, only_today: bool = False):
     matches_sin_cuotas = data["matches_sin_cuotas"]
     n_hist = data["n_historical"]
     min_edge = data["min_edge"]
-    fetch_summary = data.get("fetch_summary", {})
-    failed_leagues = fetch_summary.get("failed", [])
 
     if not results:
-        msg = "📭 Ningún partido tiene cuotas disponibles aún."
+        msg = "📭 Ningún partido tiene cuotas disponibles aún.\n\nEspera a que el scheduler descargue las cuotas (8 AM o 2 PM COL) o usa /diagnostico."
         if matches_sin_cuotas:
-            msg += f"\n\nSin cuotas ({len(matches_sin_cuotas)}):\n"
+            msg += f"\n\nPartidos sin cuotas ({len(matches_sin_cuotas)}):\n"
             msg += "\n".join(f"  • {m}" for m in matches_sin_cuotas[:10])
-        if failed_leagues:
-            msg += f"\n\n⚠️ Ligas con error al descargar: {', '.join(failed_leagues)}"
         await update.message.reply_text(msg, parse_mode="HTML")
         return
 
@@ -611,14 +613,12 @@ async def _run_analysis(update: Update, only_today: bool = False):
     value_count = sum(1 for r in results if r["best_edge"] >= min_edge)
     pos_count = sum(1 for r in results if 0 <= r["best_edge"] < min_edge)
     neg_count = sum(1 for r in results if r["best_edge"] < 0)
-    failed_str = f"\n⚠️ Sin datos (error 503): {', '.join(failed_leagues)}" if failed_leagues else ""
     header_msg = (
         f"📊 <b>Análisis completo — {len(results)} partido(s)</b>\n"
         f"✅ Value (edge ≥{min_edge*100:.0f}%): <b>{value_count}</b>\n"
         f"🟡 Edge positivo (&lt;{min_edge*100:.0f}%): {pos_count}\n"
         f"📉 Edge negativo: {neg_count}\n"
         f"<i>Dixon-Coles | {n_hist} partidos históricos</i>"
-        f"{failed_str}"
     )
     await update.message.reply_text(header_msg, parse_mode="HTML")
 
