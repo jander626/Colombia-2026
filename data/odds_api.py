@@ -7,8 +7,9 @@ from config import LEAGUES, ODDS_API_KEY, ODDS_API_BASE_URL
 from utils.logger import log
 
 
-def fetch_upcoming_odds(sport_key: str) -> list:
-    """Obtiene cuotas de partidos próximos desde The Odds API."""
+def fetch_upcoming_odds(sport_key: str, timeout: int = 10) -> list:
+    """Obtiene cuotas de partidos próximos desde The Odds API.
+    timeout: segundos máximos por request (default 10)."""
     if not ODDS_API_KEY:
         log.warning("ODDS_API_KEY no configurada. Saltando fetch de cuotas.")
         return []
@@ -22,22 +23,28 @@ def fetch_upcoming_odds(sport_key: str) -> list:
     }
 
     try:
-        response = requests.get(url, params=params, timeout=30)
+        response = requests.get(url, params=params, timeout=timeout)
         response.raise_for_status()
         data = response.json()
         remaining = response.headers.get("x-requests-remaining", "?")
         log.info(f"Odds API: {len(data)} partidos para {sport_key} | Requests restantes: {remaining}")
         return data
-    except requests.exceptions.HTTPError as e:
-        if response.status_code == 401:
+    except requests.exceptions.Timeout:
+        log.warning(f"Odds API: timeout ({timeout}s) para {sport_key}. Continuando con otras ligas.")
+        return []
+    except requests.exceptions.HTTPError:
+        code = response.status_code
+        if code == 401:
             log.error("Odds API: API key inválida o sin saldo.")
-        elif response.status_code == 429:
-            log.warning("Odds API: Límite de requests alcanzado.")
+        elif code == 429:
+            log.warning("Odds API: límite de requests alcanzado.")
+        elif code == 503:
+            log.warning(f"Odds API: servicio no disponible (503) para {sport_key}. Continuando.")
         else:
-            log.error(f"Odds API error HTTP {response.status_code}: {e}")
+            log.warning(f"Odds API: HTTP {code} para {sport_key}. Continuando.")
         return []
     except Exception as e:
-        log.error(f"Error conectando a Odds API: {e}")
+        log.warning(f"Odds API: error en {sport_key}: {e}. Continuando.")
         return []
 
 
@@ -122,17 +129,31 @@ def _save_odd(db, match_id: int, bookmaker: str, market: str, odds_value: float 
     db.add(odd)
 
 
-def fetch_and_save_all_odds():
-    """Job principal: descarga cuotas de todas las ligas configuradas."""
+def fetch_and_save_all_odds() -> dict:
+    """
+    Descarga cuotas de todas las ligas configuradas.
+    Siempre completa todas las ligas aunque alguna falle.
+    Retorna dict con resultados por liga: {"ok": [...], "failed": [...], "total": int}
+    """
+    ok_leagues = []
+    failed_leagues = []
     total = 0
+
     for league_name, league_info in LEAGUES.items():
         sport_key = league_info["odds_api_key"]
         log.info(f"Descargando cuotas: {league_name} ({sport_key})")
-        data = fetch_upcoming_odds(sport_key)
-        saved = save_odds_to_db(data, league_name)
-        log.info(f"  -> {saved} partidos con cuotas guardados ({league_name})")
-        total += saved
-    return total
+        try:
+            data = fetch_upcoming_odds(sport_key, timeout=10)
+            saved = save_odds_to_db(data, league_name)
+            log.info(f"  -> {saved} partidos guardados ({league_name})")
+            total += saved
+            ok_leagues.append(league_name)
+        except Exception as e:
+            log.warning(f"  -> FALLO {league_name}: {e}. Continuando con otras ligas.")
+            failed_leagues.append(league_name)
+
+    log.info(f"Fetch completado: {total} partidos | OK: {len(ok_leagues)} ligas | Fallos: {len(failed_leagues)} ligas")
+    return {"ok": ok_leagues, "failed": failed_leagues, "total": total}
 
 
 def get_best_odds_by_market(db, match_id: int) -> dict:

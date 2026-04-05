@@ -12,8 +12,9 @@ def fetch_and_save_odds():
     """Job: descarga cuotas de todas las ligas."""
     try:
         from data.odds_api import fetch_and_save_all_odds
-        total = fetch_and_save_all_odds()
-        log.info(f"[JOB] fetch_and_save_odds completado: {total} partidos")
+        result = fetch_and_save_all_odds()
+        log.info(f"[JOB] fetch_and_save_odds: {result['total']} partidos | "
+                 f"OK: {result['ok']} | Fallos: {result['failed']}")
     except Exception as e:
         log.error(f"[JOB] fetch_and_save_odds falló: {e}")
 

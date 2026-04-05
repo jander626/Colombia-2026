@@ -424,11 +424,12 @@ def _compute_analysis(only_today: bool) -> dict:
         ("away_win", "1x2_away"),
     ]
 
-    # 1. Actualizar cuotas
+    # 1. Actualizar cuotas (siempre completa todas las ligas aunque alguna falle)
+    fetch_summary = {"ok": [], "failed": [], "total": 0}
     try:
-        fetch_and_save_all_odds()
+        fetch_summary = fetch_and_save_all_odds()
     except Exception as e:
-        log.warning(f"[ANALIZAR] fetch_odds falló: {e}")
+        log.warning(f"[ANALIZAR] fetch_odds falló completamente: {e}")
 
     with get_db() as db:
         # 2. Cargar históricos
@@ -529,6 +530,7 @@ def _compute_analysis(only_today: bool) -> dict:
         "matches_sin_cuotas": matches_sin_cuotas,
         "n_historical": len(historical),
         "min_edge": MIN_EDGE,
+        "fetch_summary": fetch_summary,
     }
 
 
@@ -569,12 +571,16 @@ async def _run_analysis(update: Update, only_today: bool = False):
     matches_sin_cuotas = data["matches_sin_cuotas"]
     n_hist = data["n_historical"]
     min_edge = data["min_edge"]
+    fetch_summary = data.get("fetch_summary", {})
+    failed_leagues = fetch_summary.get("failed", [])
 
     if not results:
         msg = "📭 Ningún partido tiene cuotas disponibles aún."
         if matches_sin_cuotas:
             msg += f"\n\nSin cuotas ({len(matches_sin_cuotas)}):\n"
             msg += "\n".join(f"  • {m}" for m in matches_sin_cuotas[:10])
+        if failed_leagues:
+            msg += f"\n\n⚠️ Ligas con error al descargar: {', '.join(failed_leagues)}"
         await update.message.reply_text(msg, parse_mode="HTML")
         return
 
@@ -582,12 +588,14 @@ async def _run_analysis(update: Update, only_today: bool = False):
     value_count = sum(1 for r in results if r["best_edge"] >= min_edge)
     pos_count = sum(1 for r in results if 0 <= r["best_edge"] < min_edge)
     neg_count = sum(1 for r in results if r["best_edge"] < 0)
+    failed_str = f"\n⚠️ Sin datos (error 503): {', '.join(failed_leagues)}" if failed_leagues else ""
     header_msg = (
         f"📊 <b>Análisis completo — {len(results)} partido(s)</b>\n"
         f"✅ Value (edge ≥{min_edge*100:.0f}%): <b>{value_count}</b>\n"
         f"🟡 Edge positivo (&lt;{min_edge*100:.0f}%): {pos_count}\n"
         f"📉 Edge negativo: {neg_count}\n"
         f"<i>Dixon-Coles | {n_hist} partidos históricos</i>"
+        f"{failed_str}"
     )
     await update.message.reply_text(header_msg, parse_mode="HTML")
 
