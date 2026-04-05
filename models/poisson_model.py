@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import poisson
 from scipy.optimize import minimize
+from scipy.special import gammaln
 from utils.logger import log
 
 
@@ -35,32 +36,8 @@ class DixonColesModel:
         return 1.0
 
     def _neg_log_likelihood(self, params: np.ndarray, matches_df: pd.DataFrame) -> float:
-        n_teams = len(self.teams)
-        attack = dict(zip(self.teams, params[:n_teams]))
-        defence = dict(zip(self.teams, params[n_teams : 2 * n_teams]))
-        home_adv = params[-2]
-        rho = params[-1]
-
-        log_lik = 0.0
-        for _, match in matches_df.iterrows():
-            home = match["HomeTeam"]
-            away = match["AwayTeam"]
-            hg = int(match["FTHG"])
-            ag = int(match["FTAG"])
-            w = match["weight"]
-
-            home_exp = max(np.exp(attack[home] + defence[away] + home_adv), 0.001)
-            away_exp = max(np.exp(attack[away] + defence[home]), 0.001)
-
-            tau = max(self._tau(hg, ag, home_exp, away_exp, rho), 0.001)
-
-            log_lik += w * (
-                np.log(tau)
-                + np.log(max(poisson.pmf(hg, home_exp), 1e-10))
-                + np.log(max(poisson.pmf(ag, away_exp), 1e-10))
-            )
-
-        return -log_lik
+        """Versión legacy (no se usa — ver _make_loss_fn)."""
+        return 0.0  # reemplazada por closure vectorizado en fit()
 
     def fit(self, matches_df: pd.DataFrame, current_date: pd.Timestamp = None):
         """
@@ -97,6 +74,48 @@ class DixonColesModel:
 
         log.info(f"Entrenando Dixon-Coles con {len(df)} partidos, {n_teams} equipos...")
 
+        # --- Precomputar arrays para la función de pérdida vectorizada ---
+        team_idx = {team: i for i, team in enumerate(self.teams)}
+        home_idx = np.array([team_idx[t] for t in df["HomeTeam"]], dtype=np.intp)
+        away_idx = np.array([team_idx[t] for t in df["AwayTeam"]], dtype=np.intp)
+        hg_arr   = df["FTHG"].values.astype(np.int32)
+        ag_arr   = df["FTAG"].values.astype(np.int32)
+        weights  = df["weight"].values
+        # log-factorials fijos durante toda la optimización
+        lgamma_hg = gammaln(hg_arr + 1)
+        lgamma_ag = gammaln(ag_arr + 1)
+
+        # Máscaras para la corrección tau de Dixon-Coles (fijas)
+        mask_00 = (hg_arr == 0) & (ag_arr == 0)
+        mask_01 = (hg_arr == 0) & (ag_arr == 1)
+        mask_10 = (hg_arr == 1) & (ag_arr == 0)
+        mask_11 = (hg_arr == 1) & (ag_arr == 1)
+
+        _LOG_EPS = np.log(1e-10)
+
+        def _neg_log_likelihood_vec(params: np.ndarray) -> float:
+            """Función de pérdida 100% vectorizada con NumPy (sin bucles Python)."""
+            attack   = params[:n_teams]
+            defence  = params[n_teams:2 * n_teams]
+            home_adv = params[-2]
+            rho      = params[-1]
+
+            home_exp = np.maximum(np.exp(attack[home_idx] + defence[away_idx] + home_adv), 0.001)
+            away_exp = np.maximum(np.exp(attack[away_idx] + defence[home_idx]), 0.001)
+
+            # Corrección tau (vectorizada con máscaras precomputadas)
+            tau = np.ones(len(hg_arr))
+            tau[mask_00] = np.maximum(1 - home_exp[mask_00] * away_exp[mask_00] * rho, 0.001)
+            tau[mask_01] = np.maximum(1 + home_exp[mask_01] * rho, 0.001)
+            tau[mask_10] = np.maximum(1 + away_exp[mask_10] * rho, 0.001)
+            tau[mask_11] = np.maximum(1 - rho, 0.001)
+
+            # log-Poisson PMF: k·log(λ) − λ − log(k!)
+            log_home = np.maximum(hg_arr * np.log(home_exp) - home_exp - lgamma_hg, _LOG_EPS)
+            log_away = np.maximum(ag_arr * np.log(away_exp) - away_exp - lgamma_ag, _LOG_EPS)
+
+            return -np.dot(weights, np.log(tau) + log_home + log_away)
+
         x0 = np.concatenate([
             np.zeros(n_teams),   # attack
             np.zeros(n_teams),   # defence
@@ -110,9 +129,8 @@ class DixonColesModel:
         ]
 
         result = minimize(
-            self._neg_log_likelihood,
+            _neg_log_likelihood_vec,
             x0,
-            args=(df,),
             method="SLSQP",
             constraints=constraints,
             options={"maxiter": 1000, "ftol": 1e-9},
