@@ -16,6 +16,34 @@ from scheduler.jobs import build_scheduler
 from config import TELEGRAM_TOKEN
 
 
+def _bootstrap_data():
+    """Descarga datos históricos si la DB está vacía, luego corre predicciones."""
+    from database.db import get_db
+    from database.models import Match
+
+    with get_db() as db:
+        count = db.query(Match).filter(Match.status == "finished").count()
+
+    log.info(f"[STARTUP] Partidos históricos en DB: {count}")
+
+    if count < 100:
+        log.info("[STARTUP] DB vacía o insuficiente — descargando datos históricos de football-data.co.uk...")
+        from data.football_data import download_historical_data
+        total = download_historical_data()
+        log.info(f"[STARTUP] Descarga completa: {total} partidos guardados.")
+    else:
+        log.info("[STARTUP] DB ya tiene datos suficientes, saltando descarga histórica.")
+
+    # Siempre descargar cuotas y correr predicciones al arrancar
+    log.info("[STARTUP] Descargando cuotas actuales...")
+    from data.odds_api import fetch_and_save_all_odds
+    fetch_and_save_all_odds()
+
+    log.info("[STARTUP] Corriendo predicciones iniciales...")
+    from scheduler.jobs import run_predictions
+    run_predictions()
+
+
 def main():
     log.info("=" * 50)
     log.info("Iniciando BetCol Bot...")
@@ -29,6 +57,9 @@ def main():
     # Inicializar base de datos
     init_db()
     log.info("Base de datos lista.")
+
+    # Poblar DB y correr predicciones iniciales
+    _bootstrap_data()
 
     # Iniciar scheduler en background
     scheduler = build_scheduler()

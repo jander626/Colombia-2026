@@ -33,11 +33,89 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/roi — ROI detallado por liga\n"
         "/registrar — Registrar una apuesta realizada\n"
         "/resultado — Registrar resultado de una apuesta\n"
-        "/bankroll — Configurar tu bankroll actual\n\n"
+        "/bankroll — Configurar tu bankroll actual\n"
+        "/diagnostico — Estado del sistema y pipeline\n\n"
         "📊 Mercados: Over/Under 2.5 | BTTS | 1X2\n"
         "⚽ Ligas: Premier League, La Liga, Serie A, Bundesliga, Ligue 1"
     )
     await update.message.reply_text(msg, parse_mode="HTML")
+
+
+async def cmd_diagnostico(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Diagnóstico completo del estado del pipeline."""
+    await update.message.reply_text("🔍 Analizando estado del sistema...", parse_mode="HTML")
+
+    from database.models import Match, Odds, Prediction
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import func
+    from config import MIN_EDGE, ODDS_API_KEY
+
+    with get_db() as db:
+        total_hist = db.query(Match).filter(Match.status == "finished").count()
+        total_sched = db.query(Match).filter(Match.status == "scheduled").count()
+        total_odds = db.query(Odds).count()
+        total_value = db.query(Prediction).filter(Prediction.is_value_bet == True).count()
+
+        leagues = db.query(Match.league, func.count(Match.id)).filter(
+            Match.status == "finished"
+        ).group_by(Match.league).all()
+
+        now = datetime.now(timezone.utc)
+        cutoff = now + timedelta(days=3)
+        upcoming = db.query(Match).filter(
+            Match.status == "scheduled",
+            Match.match_date >= now,
+            Match.match_date <= cutoff,
+        ).all()
+
+        upcoming_con_cuotas = sum(
+            1 for m in upcoming
+            if db.query(Odds).filter(Odds.match_id == m.id).first()
+        )
+
+        best_pred = db.query(Prediction).order_by(Prediction.edge.desc()).first()
+
+    api_ok = "✅" if ODDS_API_KEY else "❌ NO CONFIGURADA"
+
+    lines = [
+        "📊 <b>Diagnóstico del Sistema</b>\n",
+        "<b>Base de Datos:</b>",
+        f"  • Partidos históricos: <b>{total_hist}</b> {'✅' if total_hist >= 100 else '❌ insuficiente (mín 100)'}",
+        f"  • Partidos scheduled: {total_sched}",
+        f"  • Registros de cuotas: {total_odds}",
+        f"  • Value bets guardadas: {total_value}",
+        "",
+        "<b>Próximos 3 días:</b>",
+        f"  • Partidos en agenda: {len(upcoming)}",
+        f"  • Con cuotas disponibles: {upcoming_con_cuotas} {'✅' if upcoming_con_cuotas > 0 else '⚠️'}",
+        "",
+        "<b>Históricos por liga:</b>",
+    ]
+
+    for league, cnt in sorted(leagues, key=lambda x: x[1], reverse=True):
+        lines.append(f"  • {league}: {cnt}")
+
+    if not leagues:
+        lines.append("  ❌ Sin datos — descarga histórica pendiente")
+
+    lines += [
+        "",
+        "<b>Configuración:</b>",
+        f"  • Odds API Key: {api_ok}",
+        f"  • Edge mínimo: {MIN_EDGE*100:.0f}%",
+        "",
+        "<b>Mejor edge encontrado:</b>",
+    ]
+
+    if best_pred:
+        lines.append(
+            f"  {best_pred.market} @ {best_pred.best_odds:.2f} → "
+            f"edge={best_pred.edge*100:+.1f}% ({best_pred.bookmaker})"
+        )
+    else:
+        lines.append("  Sin predicciones generadas aún")
+
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
 
 
 async def cmd_hoy(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -318,6 +396,7 @@ def build_application() -> Application:
     app.add_handler(CommandHandler("hoy", cmd_hoy))
     app.add_handler(CommandHandler("stats", cmd_stats))
     app.add_handler(CommandHandler("roi", cmd_roi))
+    app.add_handler(CommandHandler("diagnostico", cmd_diagnostico))
 
     # Conversación: registrar apuesta
     registrar_conv = ConversationHandler(
