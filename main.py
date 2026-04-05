@@ -2,9 +2,10 @@
 BetCol — Bot de Análisis de Apuestas Deportivas
 Entry point: inicia el bot de Telegram y el scheduler de jobs.
 """
-import asyncio
 import sys
 import os
+import threading
+import time
 
 # Asegurar que el directorio raíz del proyecto esté en el path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -17,31 +18,41 @@ from config import TELEGRAM_TOKEN
 
 
 def _bootstrap_data():
-    """Descarga datos históricos si la DB está vacía, luego corre predicciones."""
-    from database.db import get_db
-    from database.models import Match
+    """
+    Descarga datos históricos si la DB está vacía, luego corre predicciones.
+    Se ejecuta en un thread de fondo para no bloquear el polling de Telegram.
+    """
+    # Pequeña espera para que el polling esté activo antes de empezar
+    time.sleep(5)
+    try:
+        from database.db import get_db
+        from database.models import Match
 
-    with get_db() as db:
-        count = db.query(Match).filter(Match.status == "finished").count()
+        with get_db() as db:
+            count = db.query(Match).filter(Match.status == "finished").count()
 
-    log.info(f"[STARTUP] Partidos históricos en DB: {count}")
+        log.info(f"[STARTUP] Partidos históricos en DB: {count}")
 
-    if count < 100:
-        log.info("[STARTUP] DB vacía o insuficiente — descargando datos históricos de football-data.co.uk...")
-        from data.football_data import download_historical_data
-        total = download_historical_data()
-        log.info(f"[STARTUP] Descarga completa: {total} partidos guardados.")
-    else:
-        log.info("[STARTUP] DB ya tiene datos suficientes, saltando descarga histórica.")
+        if count < 100:
+            log.info("[STARTUP] DB vacía — descargando datos históricos de football-data.co.uk...")
+            from data.football_data import download_historical_data
+            total = download_historical_data()
+            log.info(f"[STARTUP] Descarga completa: {total} partidos guardados.")
+        else:
+            log.info("[STARTUP] DB con datos suficientes, saltando descarga histórica.")
 
-    # Siempre descargar cuotas y correr predicciones al arrancar
-    log.info("[STARTUP] Descargando cuotas actuales...")
-    from data.odds_api import fetch_and_save_all_odds
-    fetch_and_save_all_odds()
+        log.info("[STARTUP] Descargando cuotas actuales...")
+        from data.odds_api import fetch_and_save_all_odds
+        fetch_and_save_all_odds()
 
-    log.info("[STARTUP] Corriendo predicciones iniciales...")
-    from scheduler.jobs import run_predictions
-    run_predictions()
+        log.info("[STARTUP] Corriendo predicciones iniciales...")
+        from scheduler.jobs import run_predictions
+        run_predictions()
+
+        log.info("[STARTUP] Bootstrap completado.")
+
+    except Exception as e:
+        log.error(f"[STARTUP] Bootstrap falló: {e}", exc_info=True)
 
 
 def main():
@@ -58,16 +69,18 @@ def main():
     init_db()
     log.info("Base de datos lista.")
 
-    # Poblar DB y correr predicciones iniciales
-    _bootstrap_data()
-
     # Iniciar scheduler en background
     scheduler = build_scheduler()
     scheduler.start()
     log.info("Scheduler iniciado.")
 
-    # Iniciar bot de Telegram (blocking)
-    log.info("Iniciando bot de Telegram...")
+    # Bootstrap de datos en thread separado — no bloquea el polling
+    bootstrap_thread = threading.Thread(target=_bootstrap_data, daemon=True, name="bootstrap")
+    bootstrap_thread.start()
+    log.info("Bootstrap de datos iniciado en background.")
+
+    # Iniciar bot de Telegram (blocking) — arranca de inmediato
+    log.info("Iniciando polling de Telegram...")
     app = build_application()
 
     log.info("Bot en línea. Presiona Ctrl+C para detener.")
