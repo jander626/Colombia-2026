@@ -431,8 +431,8 @@ def _compute_analysis(only_today: bool) -> dict:
     except Exception as e:
         log.warning(f"[ANALIZAR] fetch_odds falló completamente: {e}")
 
+    # 2. Cargar históricos e IDs de partidos próximos (sesión corta, sin entrenar modelo)
     with get_db() as db:
-        # 2. Cargar históricos
         historical = (
             db.query(Match)
             .filter(Match.status == "finished", Match.home_goals != None)
@@ -444,25 +444,12 @@ def _compute_analysis(only_today: bool) -> dict:
         if len(historical) < 100:
             return {"error": f"Sin datos suficientes: {len(historical)} partidos históricos (mínimo 100)."}
 
-        # 3. Entrenar modelo
-        df = pd.DataFrame([
-            {"HomeTeam": m.home_team, "AwayTeam": m.away_team,
-             "FTHG": m.home_goals, "FTAG": m.away_goals, "Date": m.match_date}
-            for m in historical
-        ])
-        model = DixonColesModel()
-        try:
-            model.fit(df)
-        except Exception as e:
-            return {"error": f"Error entrenando modelo: {e}"}
-
-        # 4. Obtener partidos
         now = datetime.now(timezone.utc)
         if only_today:
             now_col = now.astimezone(BOGOTA_TZ)
             start = now_col.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
             end = start + timedelta(days=1)
-            matches = (
+            matches_raw = (
                 db.query(Match)
                 .filter(Match.status == "scheduled",
                         Match.match_date >= start,
@@ -471,25 +458,52 @@ def _compute_analysis(only_today: bool) -> dict:
                 .all()
             )
         else:
-            matches = get_upcoming_matches(db, days_ahead=3)
+            matches_raw = get_upcoming_matches(db, days_ahead=3)
 
-        if not matches:
+        if not matches_raw:
             return {"empty": True, "only_today": only_today}
 
-        # 5. Calcular predicciones y edges
-        results = []
-        matches_sin_cuotas = []
+        # Serializar lo que necesitamos ANTES de cerrar la sesión
+        historical_rows = [
+            {"HomeTeam": m.home_team, "AwayTeam": m.away_team,
+             "FTHG": m.home_goals, "FTAG": m.away_goals, "Date": m.match_date}
+            for m in historical
+        ]
+        matches_data = [
+            {
+                "id": m.id,
+                "home_team": m.home_team,
+                "away_team": m.away_team,
+                "match_date": m.match_date,
+                "league": m.league,
+            }
+            for m in matches_raw
+        ]
+        n_historical = len(historical)
 
-        for match in matches:
-            odds = get_best_odds_by_market(db, match.id)
+    # 3. Entrenar modelo FUERA de la sesión DB (operación larga, no necesita DB)
+    df = pd.DataFrame(historical_rows)
+    model = DixonColesModel()
+    try:
+        model.fit(df)
+    except Exception as e:
+        return {"error": f"Error entrenando modelo: {e}"}
+
+    # 4. Calcular predicciones y edges (nueva sesión corta solo para leer cuotas)
+    results = []
+    matches_sin_cuotas = []
+
+    with get_db() as db:
+        for match in matches_data:
+            odds = get_best_odds_by_market(db, match["id"])
             if not odds:
-                matches_sin_cuotas.append(f"{match.home_team} vs {match.away_team}")
+                matches_sin_cuotas.append(f"{match['home_team']} vs {match['away_team']}")
                 continue
 
             try:
-                pred = model.predict_match(match.home_team, match.away_team)
+                pred = model.predict_match(match["home_team"], match["away_team"])
             except Exception as e:
-                log.warning(f"[ANALIZAR] Error prediciendo {match.home_team} vs {match.away_team}: {e}")
+                log.warning(f"[ANALIZAR] Error prediciendo {match['home_team']} vs {match['away_team']}: {e}")
                 continue
 
             market_lines = []
@@ -509,15 +523,15 @@ def _compute_analysis(only_today: bool) -> dict:
                     f"edge={edge*100:+.1f}%{flag}"
                 )
 
-            match_date_col = match.match_date
+            match_date_col = match["match_date"]
             if match_date_col.tzinfo:
                 match_date_col = match_date_col.astimezone(BOGOTA_TZ)
             date_str = match_date_col.strftime("%d/%m %I:%M%p")
 
             results.append({
                 "header": (
-                    f"⚽ <b>{match.home_team} vs {match.away_team}</b>\n"
-                    f"🏆 {match.league} | 📅 {date_str} COL\n"
+                    f"⚽ <b>{match['home_team']} vs {match['away_team']}</b>\n"
+                    f"🏆 {match['league']} | 📅 {date_str} COL\n"
                     f"🎯 xG: {pred['home_expected_goals']:.2f}–{pred['away_expected_goals']:.2f}"
                 ),
                 "lines": market_lines,
@@ -528,7 +542,7 @@ def _compute_analysis(only_today: bool) -> dict:
     return {
         "results": results,
         "matches_sin_cuotas": matches_sin_cuotas,
-        "n_historical": len(historical),
+        "n_historical": n_historical,
         "min_edge": MIN_EDGE,
         "fetch_summary": fetch_summary,
     }
@@ -550,7 +564,16 @@ async def _run_analysis(update: Update, only_today: bool = False):
     )
 
     # Todo el cómputo pesado corre en un thread del pool — no bloquea asyncio
-    data = await asyncio.to_thread(_compute_analysis, only_today)
+    try:
+        data = await asyncio.to_thread(_compute_analysis, only_today)
+    except Exception as e:
+        log.error(f"[ANALIZAR] Excepción no capturada en _compute_analysis: {e}", exc_info=True)
+        await update.message.reply_text(
+            f"❌ <b>Error interno al analizar</b>\n\n<code>{type(e).__name__}: {e}</code>\n\n"
+            "Revisa los logs o usa /diagnostico para verificar el estado.",
+            parse_mode="HTML",
+        )
+        return
 
     # Manejar errores
     if "error" in data:
