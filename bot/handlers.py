@@ -28,7 +28,9 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "⚠️ <b>Importante:</b> Este bot NUNCA apuesta automáticamente. "
         "Siempre verificas la cuota en Betplay/Wplay antes de apostar.\n\n"
         "<b>Comandos disponibles:</b>\n"
-        "/hoy — Value bets detectadas hoy\n"
+        "/analizar — Analiza partidos próximos (todos los edges)\n"
+        "/analizar_hoy — Igual pero solo partidos de hoy\n"
+        "/hoy — Value bets detectadas hoy (edge ≥ 5%)\n"
         "/stats — Estadísticas generales\n"
         "/roi — ROI detallado por liga\n"
         "/registrar — Registrar una apuesta realizada\n"
@@ -387,6 +389,214 @@ async def bankroll_valor(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return ConversationHandler.END
 
 
+async def _run_analysis(update: Update, only_today: bool = False):
+    """
+    Corre el modelo de predicción y envía los resultados a Telegram.
+    Muestra TODOS los edges, incluso los menores al 5%, para diagnóstico.
+    only_today=True filtra solo partidos que juegan hoy (hora Colombia).
+    """
+    import pandas as pd
+    from datetime import datetime, timedelta, timezone
+    import pytz
+    from database.models import Match, Odds
+    from database.queries import get_upcoming_matches
+    from data.odds_api import get_best_odds_by_market, fetch_and_save_all_odds
+    from models.poisson_model import DixonColesModel
+    from models.kelly import KellyCriterion
+    from config import MIN_EDGE, KELLY_FRACTION, MAX_STAKE_PCT
+
+    BOGOTA_TZ = pytz.timezone("America/Bogota")
+    kelly = KellyCriterion(fraction=KELLY_FRACTION, max_stake_pct=MAX_STAKE_PCT)
+
+    MARKET_LABELS = {
+        "over_2.5":  "Ov2.5",
+        "under_2.5": "Un2.5",
+        "btts_yes":  "BTTS✓",
+        "btts_no":   "BTTS✗",
+        "home_win":  "Local",
+        "draw":      "Empate",
+        "away_win":  "Visit.",
+    }
+
+    scope = "hoy" if only_today else "próximos 3 días"
+    await update.message.reply_text(
+        f"⚙️ Analizando partidos ({scope})...\nDescargando cuotas actualizadas, espera un momento.",
+        parse_mode="HTML",
+    )
+
+    # 1. Actualizar cuotas antes de analizar
+    try:
+        fetch_and_save_all_odds()
+    except Exception as e:
+        log.warning(f"[ANALIZAR] fetch_odds falló: {e}")
+
+    with get_db() as db:
+        # 2. Cargar históricos y entrenar modelo
+        historical = (
+            db.query(Match)
+            .filter(Match.status == "finished", Match.home_goals != None)
+            .order_by(Match.match_date.desc())
+            .limit(10000)
+            .all()
+        )
+
+        if len(historical) < 100:
+            await update.message.reply_text(
+                f"❌ <b>Sin datos suficientes para el modelo</b>\n\n"
+                f"Partidos históricos en DB: <b>{len(historical)}</b> (mínimo 100).\n"
+                "Espera a que el bootstrap descargue los datos históricos o envía /diagnostico.",
+                parse_mode="HTML",
+            )
+            return
+
+        df = pd.DataFrame([
+            {"HomeTeam": m.home_team, "AwayTeam": m.away_team,
+             "FTHG": m.home_goals, "FTAG": m.away_goals, "Date": m.match_date}
+            for m in historical
+        ])
+
+        model = DixonColesModel()
+        try:
+            model.fit(df)
+        except Exception as e:
+            await update.message.reply_text(f"❌ Error entrenando modelo: {e}", parse_mode="HTML")
+            return
+
+        # 3. Obtener partidos a analizar
+        now = datetime.now(timezone.utc)
+        if only_today:
+            now_col = now.astimezone(BOGOTA_TZ)
+            start = now_col.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+            end = start + timedelta(days=1)
+            matches = (
+                db.query(Match)
+                .filter(
+                    Match.status == "scheduled",
+                    Match.match_date >= start,
+                    Match.match_date < end,
+                )
+                .order_by(Match.match_date)
+                .all()
+            )
+        else:
+            matches = get_upcoming_matches(db, days_ahead=3)
+
+        if not matches:
+            scope_str = "hoy" if only_today else "los próximos 3 días"
+            await update.message.reply_text(
+                f"📭 No hay partidos scheduled para {scope_str} en la DB.\n"
+                "Puede que las cuotas aún no se hayan descargado. Prueba en unos minutos.",
+                parse_mode="HTML",
+            )
+            return
+
+        # 4. Analizar cada partido
+        results = []
+        matches_sin_cuotas = []
+
+        for match in matches:
+            odds = get_best_odds_by_market(db, match.id)
+            if not odds:
+                matches_sin_cuotas.append(f"{match.home_team} vs {match.away_team}")
+                continue
+
+            try:
+                pred = model.predict_match(match.home_team, match.away_team)
+            except Exception as e:
+                log.warning(f"[ANALIZAR] Error prediciendo {match.home_team} vs {match.away_team}: {e}")
+                continue
+
+            markets_check = [
+                ("over_2.5", "over_2.5"),
+                ("under_2.5", "under_2.5"),
+                ("btts_yes", "btts_yes"),
+                ("btts_no", "btts_no"),
+                ("home_win", "1x2_home"),
+                ("draw", "1x2_draw"),
+                ("away_win", "1x2_away"),
+            ]
+
+            market_lines = []
+            best_edge = -999
+            for model_key, odds_key in markets_check:
+                if odds_key not in odds:
+                    continue
+                mp = pred.get(model_key, 0)
+                best = odds[odds_key]["odds"]
+                bm = odds[odds_key]["bookmaker"]
+                edge = (mp * best) - 1
+                best_edge = max(best_edge, edge)
+                flag = " ✅" if edge >= MIN_EDGE else (" 🟡" if edge >= 0 else "")
+                market_lines.append(
+                    f"  {MARKET_LABELS.get(model_key, model_key)}: "
+                    f"mod={mp*100:.0f}% | @{best:.2f} ({bm}) | edge={edge*100:+.1f}%{flag}"
+                )
+
+            match_date_col = match.match_date
+            if match_date_col.tzinfo:
+                match_date_col = match_date_col.astimezone(BOGOTA_TZ)
+            date_str = match_date_col.strftime("%d/%m %I:%M%p")
+
+            results.append({
+                "header": (
+                    f"⚽ <b>{match.home_team} vs {match.away_team}</b>\n"
+                    f"🏆 {match.league} | 📅 {date_str} COL\n"
+                    f"🎯 xG: {pred['home_expected_goals']:.2f} – {pred['away_expected_goals']:.2f}"
+                ),
+                "lines": market_lines,
+                "best_edge": best_edge,
+            })
+
+    # 5. Enviar resultados
+    if not results:
+        msg = "📭 Ningún partido tiene cuotas disponibles aún."
+        if matches_sin_cuotas:
+            msg += f"\n\nPartidos sin cuotas ({len(matches_sin_cuotas)}):\n"
+            msg += "\n".join(f"  • {m}" for m in matches_sin_cuotas[:10])
+        await update.message.reply_text(msg, parse_mode="HTML")
+        return
+
+    # Ordenar por mejor edge descendente
+    results.sort(key=lambda x: x["best_edge"], reverse=True)
+
+    value_count = sum(1 for r in results if r["best_edge"] >= MIN_EDGE)
+    header_msg = (
+        f"📊 <b>Análisis completo — {len(results)} partido(s)</b>\n"
+        f"✅ Value bets (edge ≥ 5%): <b>{value_count}</b>\n"
+        f"🟡 Edge positivo (&lt;5%): {sum(1 for r in results if 0 <= r['best_edge'] < MIN_EDGE)}\n"
+        f"📉 Edge negativo: {sum(1 for r in results if r['best_edge'] < 0)}\n"
+        f"<i>Modelo: Dixon-Coles | {len(historical)} partidos históricos</i>"
+    )
+    await update.message.reply_text(header_msg, parse_mode="HTML")
+
+    # Un mensaje por partido (evita límite de 4096 chars)
+    for r in results:
+        lines_text = "\n".join(r["lines"])
+        msg = f"{r['header']}\n\n{lines_text}"
+        try:
+            await update.message.reply_text(msg, parse_mode="HTML")
+        except Exception:
+            # Si falla HTML (chars raros en nombres), enviar sin formato
+            await update.message.reply_text(msg.replace("<b>", "").replace("</b>", ""))
+
+    if matches_sin_cuotas:
+        await update.message.reply_text(
+            f"⚠️ <b>{len(matches_sin_cuotas)} partido(s) sin cuotas</b> (no analizados):\n"
+            + "\n".join(f"  • {m}" for m in matches_sin_cuotas[:15]),
+            parse_mode="HTML",
+        )
+
+
+async def cmd_analizar(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Analiza todos los partidos con cuotas disponibles (próximos 3 días)."""
+    await _run_analysis(update, only_today=False)
+
+
+async def cmd_analizar_hoy(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Analiza solo los partidos de hoy."""
+    await _run_analysis(update, only_today=True)
+
+
 def build_application() -> Application:
     """Construye y configura la aplicación de Telegram."""
     app = Application.builder().token(TELEGRAM_TOKEN).build()
@@ -394,6 +604,8 @@ def build_application() -> Application:
     # Comandos simples
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("hoy", cmd_hoy))
+    app.add_handler(CommandHandler("analizar", cmd_analizar))
+    app.add_handler(CommandHandler("analizar_hoy", cmd_analizar_hoy))
     app.add_handler(CommandHandler("stats", cmd_stats))
     app.add_handler(CommandHandler("roi", cmd_roi))
     app.add_handler(CommandHandler("diagnostico", cmd_diagnostico))
