@@ -16,9 +16,7 @@ from database.db import init_db
 from bot.handlers import build_application
 from scheduler.jobs import build_scheduler
 from config import TELEGRAM_TOKEN, TELEGRAM_CHAT_ID
-
-# Flag global: indica si el bootstrap ya terminó
-_bootstrap_ready = threading.Event()
+from state import bootstrap_ready as _bootstrap_ready
 
 
 def _bootstrap_data():

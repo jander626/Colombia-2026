@@ -642,19 +642,21 @@ async def _run_analysis(update: Update, only_today: bool = False):
 
 async def _check_bootstrap_ready(update: Update) -> bool:
     """Retorna True si el bot está listo. Si no, avisa al usuario y retorna False."""
-    try:
-        from main import _bootstrap_ready
-        if not _bootstrap_ready.is_set():
-            await update.message.reply_text(
-                "⏳ <b>El bot aún está iniciando...</b>\n\n"
-                "Está descargando datos históricos y entrenando el modelo "
-                "(tarda ~60 segundos la primera vez).\n\n"
-                "Te avisaré con un ✅ cuando esté listo. Intenta de nuevo en un momento.",
-                parse_mode="HTML",
-            )
-            return False
-    except ImportError:
-        pass  # si no se puede importar, asumimos que está listo
+    # IMPORTANTE: importar desde 'state', NO desde 'main'.
+    # Cuando Python ejecuta `python main.py`, ese módulo es '__main__'.
+    # Si importamos `from main import X`, Python carga main.py de NUEVO como
+    # módulo separado, creando un Event distinto que nunca se activa.
+    # 'state' es siempre el mismo módulo independientemente de cómo se invoque.
+    from state import bootstrap_ready
+    if not bootstrap_ready.is_set():
+        await update.message.reply_text(
+            "⏳ <b>El bot aún está iniciando...</b>\n\n"
+            "Está descargando datos históricos y entrenando el modelo "
+            "(tarda ~60 segundos la primera vez).\n\n"
+            "Te avisaré con un ✅ cuando esté listo. Intenta de nuevo en un momento.",
+            parse_mode="HTML",
+        )
+        return False
     return True
 
 
