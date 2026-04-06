@@ -38,6 +38,8 @@ def _bootstrap_data():
             from data.football_data import download_historical_data
             total = download_historical_data()
             log.info(f"[STARTUP] Descarga completa: {total} partidos guardados.")
+            from models.model_cache import invalidate as invalidate_model_cache
+            invalidate_model_cache()   # nuevos datos → forzar re-entrenamiento
         else:
             log.info("[STARTUP] DB con datos suficientes, saltando descarga histórica.")
 

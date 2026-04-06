@@ -26,7 +26,7 @@ def run_predictions():
         from database.models import Match, Odds, Prediction
         from database.queries import get_upcoming_matches
         from data.odds_api import get_best_odds_by_market
-        from models.poisson_model import DixonColesModel
+        from models.model_cache import get_or_train_model
         from models.value_finder import ValueFinder
         from models.kelly import KellyCriterion
         from config import KELLY_FRACTION, MAX_STAKE_PCT
@@ -75,9 +75,8 @@ def run_predictions():
             ]
             df = pd.DataFrame(data)
 
-            # Entrenar modelo
-            model = DixonColesModel()
-            model.fit(df)
+            # Obtener modelo (caché compartido — solo entrena si es necesario)
+            model = get_or_train_model(df)
 
             # Obtener partidos próximos (próximos 3 días para tener más candidatos)
             upcoming = get_upcoming_matches(db, days_ahead=3)

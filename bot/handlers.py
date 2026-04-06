@@ -401,7 +401,7 @@ def _compute_analysis(only_today: bool) -> dict:
     from database.models import Match
     from database.queries import get_upcoming_matches
     from data.odds_api import get_best_odds_by_market
-    from models.poisson_model import DixonColesModel
+    from models.model_cache import get_or_train_model
     from config import MIN_EDGE
 
     BOGOTA_TZ = pytz.timezone("America/Bogota")
@@ -478,11 +478,10 @@ def _compute_analysis(only_today: bool) -> dict:
         ]
         n_historical = len(historical)
 
-    # 3. Entrenar modelo FUERA de la sesión DB (operación larga, no necesita DB)
+    # 3. Obtener modelo (desde caché si existe, o entrenar por primera vez)
     df = pd.DataFrame(historical_rows)
-    model = DixonColesModel()
     try:
-        model.fit(df)
+        model = get_or_train_model(df)
     except Exception as e:
         return {"error": f"Error entrenando modelo: {e}"}
 
