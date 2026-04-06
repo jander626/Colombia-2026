@@ -121,6 +121,8 @@ async def cmd_diagnostico(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_hoy(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _check_bootstrap_ready(update):
+        return
     user_id = update.effective_user.id
     bankroll = get_bankroll(user_id)
 
@@ -638,13 +640,35 @@ async def _run_analysis(update: Update, only_today: bool = False):
         )
 
 
+async def _check_bootstrap_ready(update: Update) -> bool:
+    """Retorna True si el bot está listo. Si no, avisa al usuario y retorna False."""
+    try:
+        from main import _bootstrap_ready
+        if not _bootstrap_ready.is_set():
+            await update.message.reply_text(
+                "⏳ <b>El bot aún está iniciando...</b>\n\n"
+                "Está descargando datos históricos y entrenando el modelo "
+                "(tarda ~60 segundos la primera vez).\n\n"
+                "Te avisaré con un ✅ cuando esté listo. Intenta de nuevo en un momento.",
+                parse_mode="HTML",
+            )
+            return False
+    except ImportError:
+        pass  # si no se puede importar, asumimos que está listo
+    return True
+
+
 async def cmd_analizar(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Analiza todos los partidos con cuotas disponibles (próximos 3 días)."""
+    if not await _check_bootstrap_ready(update):
+        return
     await _run_analysis(update, only_today=False)
 
 
 async def cmd_analizar_hoy(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Analiza solo los partidos de hoy."""
+    if not await _check_bootstrap_ready(update):
+        return
     await _run_analysis(update, only_today=True)
 
 

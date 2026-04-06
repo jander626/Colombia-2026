@@ -6,6 +6,7 @@ import sys
 import os
 import threading
 import time
+import asyncio
 
 # Asegurar que el directorio raíz del proyecto esté en el path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -14,7 +15,10 @@ from utils.logger import log
 from database.db import init_db
 from bot.handlers import build_application
 from scheduler.jobs import build_scheduler
-from config import TELEGRAM_TOKEN
+from config import TELEGRAM_TOKEN, TELEGRAM_CHAT_ID
+
+# Flag global: indica si el bootstrap ya terminó
+_bootstrap_ready = threading.Event()
 
 
 def _bootstrap_data():
@@ -51,10 +55,49 @@ def _bootstrap_data():
         from scheduler.jobs import run_predictions
         run_predictions()
 
-        log.info("[STARTUP] Bootstrap completado.")
+        log.info("[STARTUP] Bootstrap completado. Bot listo.")
+        _bootstrap_ready.set()   # señalizar que el bot está listo
+
+        # Notificar en Telegram que el bot está operativo
+        _notify_ready()
 
     except Exception as e:
         log.error(f"[STARTUP] Bootstrap falló: {e}", exc_info=True)
+        _bootstrap_ready.set()   # set igual para no bloquear indefinidamente
+
+
+def _notify_ready():
+    """Envía un mensaje a Telegram indicando que el bot está listo."""
+    if not TELEGRAM_CHAT_ID:
+        return
+    try:
+        from bot.alerts import send_message_sync
+        send_message_sync(
+            "✅ <b>BetCol listo</b>\n\n"
+            "El modelo ha sido entrenado y las cuotas están actualizadas.\n"
+            "Puedes usar /analizar, /hoy o /diagnostico."
+        )
+    except Exception as e:
+        log.warning(f"[STARTUP] No se pudo notificar inicio: {e}")
+
+
+async def _error_handler(update, context):
+    """Manejador global de errores del bot."""
+    from telegram.error import Conflict, NetworkError, TimedOut
+    err = context.error
+
+    if isinstance(err, Conflict):
+        # Ocurre durante deploys cuando la instancia anterior aún no terminó.
+        # Se resuelve solo en segundos — no es un error real.
+        log.warning("[TELEGRAM] Conflict detectado (otra instancia activa). Se resolverá automáticamente.")
+        return
+
+    if isinstance(err, (NetworkError, TimedOut)):
+        log.warning(f"[TELEGRAM] Error de red (transitorio): {err}")
+        return
+
+    # Cualquier otro error sí se loguea completo
+    log.error(f"[TELEGRAM] Error no manejado: {err}", exc_info=context.error)
 
 
 def main():
@@ -81,9 +124,10 @@ def main():
     bootstrap_thread.start()
     log.info("Bootstrap de datos iniciado en background.")
 
-    # Iniciar bot de Telegram (blocking) — arranca de inmediato
+    # Construir aplicación y registrar error handler
     log.info("Iniciando polling de Telegram...")
     app = build_application()
+    app.add_error_handler(_error_handler)
 
     log.info("Bot en línea. Presiona Ctrl+C para detener.")
     app.run_polling(drop_pending_updates=True)
