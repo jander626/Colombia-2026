@@ -11,6 +11,9 @@ TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 ODDS_API_KEY = os.getenv("ODDS_API_KEY", "")
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///data/betting_bot.db")
+# Railway provee URLs con prefijo "postgres://" pero SQLAlchemy 2.0 requiere "postgresql://"
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
 TIMEZONE = os.getenv("TIMEZONE", "America/Bogota")
 MIN_EDGE = float(os.getenv("MIN_EDGE", "0.05"))
 KELLY_FRACTION = float(os.getenv("KELLY_FRACTION", "0.25"))
