@@ -562,10 +562,10 @@ async def _run_analysis(update: Update, only_today: bool = False):
     try:
         data = await asyncio.wait_for(
             asyncio.to_thread(_compute_analysis, only_today),
-            timeout=120.0,
+            timeout=180.0,
         )
     except asyncio.TimeoutError:
-        log.error("[ANALIZAR] Timeout: _compute_analysis tardó más de 120 segundos.")
+        log.error("[ANALIZAR] Timeout: _compute_analysis tardó más de 180 segundos.")
         await update.message.reply_text(
             "⏱️ <b>Timeout</b>: el análisis tardó demasiado (>2 min).\n"
             "El modelo puede estar ocupado con otra tarea. Intenta en 1 minuto.",

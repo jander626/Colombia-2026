@@ -94,14 +94,17 @@ class DixonColesModel:
         _LOG_EPS = np.log(1e-10)
 
         def _neg_log_likelihood_vec(params: np.ndarray) -> float:
-            """Función de pérdida 100% vectorizada con NumPy (sin bucles Python)."""
+            """Función de pérdida vectorizada con NumPy. Numerically stable."""
             attack   = params[:n_teams]
             defence  = params[n_teams:2 * n_teams]
             home_adv = params[-2]
             rho      = params[-1]
 
-            home_exp = np.maximum(np.exp(attack[home_idx] + defence[away_idx] + home_adv), 0.001)
-            away_exp = np.maximum(np.exp(attack[away_idx] + defence[home_idx]), 0.001)
+            # Clampear el argumento de exp para evitar overflow (inf) y underflow (0)
+            arg_home = np.clip(attack[home_idx] + defence[away_idx] + home_adv, -10.0, 10.0)
+            arg_away = np.clip(attack[away_idx] + defence[home_idx],             -10.0, 10.0)
+            home_exp = np.maximum(np.exp(arg_home), 0.001)
+            away_exp = np.maximum(np.exp(arg_away), 0.001)
 
             # Corrección tau (vectorizada con máscaras precomputadas)
             tau = np.ones(len(hg_arr))
@@ -111,10 +114,19 @@ class DixonColesModel:
             tau[mask_11] = np.maximum(1 - rho, 0.001)
 
             # log-Poisson PMF: k·log(λ) − λ − log(k!)
-            log_home = np.maximum(hg_arr * np.log(home_exp) - home_exp - lgamma_hg, _LOG_EPS)
-            log_away = np.maximum(ag_arr * np.log(away_exp) - away_exp - lgamma_ag, _LOG_EPS)
+            # np.where evita NaN cuando home_exp ya está clampado y es finito
+            log_home = np.where(home_exp > 0,
+                                hg_arr * np.log(home_exp) - home_exp - lgamma_hg,
+                                _LOG_EPS)
+            log_away = np.where(away_exp > 0,
+                                ag_arr * np.log(away_exp) - away_exp - lgamma_ag,
+                                _LOG_EPS)
+            log_home = np.where(np.isfinite(log_home), log_home, _LOG_EPS)
+            log_away = np.where(np.isfinite(log_away), log_away, _LOG_EPS)
 
-            return -np.dot(weights, np.log(tau) + log_home + log_away)
+            result = np.dot(weights, np.log(tau) + log_home + log_away)
+            # Si por alguna razón el resultado no es finito, devolver penalización grande
+            return -float(result) if np.isfinite(result) else 1e15
 
         x0 = np.concatenate([
             np.zeros(n_teams),   # attack
@@ -122,6 +134,14 @@ class DixonColesModel:
             [0.25],              # home advantage
             [-0.1],              # rho
         ])
+
+        # Bounds: mantiene los parámetros en rango razonable → evita overflow y acelera convergencia
+        param_bounds = (
+            [(-3.0,  3.0)] * n_teams +   # attack
+            [(-3.0,  3.0)] * n_teams +   # defence
+            [(-0.5,  2.0)]           +   # home advantage
+            [(-1.0,  1.0)]               # rho
+        )
 
         constraints = [
             {"type": "eq", "fun": lambda p: np.sum(p[:n_teams])},
@@ -132,8 +152,9 @@ class DixonColesModel:
             _neg_log_likelihood_vec,
             x0,
             method="SLSQP",
+            bounds=param_bounds,
             constraints=constraints,
-            options={"maxiter": 1000, "ftol": 1e-9},
+            options={"maxiter": 200, "ftol": 1e-7},
         )
 
         if not result.success:
