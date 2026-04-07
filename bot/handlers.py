@@ -482,7 +482,7 @@ def _compute_analysis(only_today: bool) -> dict:
                 .all()
             )
         else:
-            matches_raw = get_upcoming_matches(db, days_ahead=7)
+            matches_raw = get_upcoming_matches(db, days_ahead=3)
 
         if not matches_raw:
             return {"empty": True, "only_today": only_today}
@@ -551,11 +551,15 @@ def _compute_analysis(only_today: bool) -> dict:
                 match_date_col = match_date_col.astimezone(BOGOTA_TZ)
             date_str = match_date_col.strftime("%d/%m %I:%M%p")
 
+            hw = pred.get("home_win", 0)
+            dr = pred.get("draw", 0)
+            aw = pred.get("away_win", 0)
             results.append({
                 "header": (
-                    f"⚽ <b>{match['home_team']} vs {match['away_team']}</b>\n"
-                    f"🏆 {match['league']} | 📅 {date_str} COL\n"
-                    f"🎯 xG: {pred['home_expected_goals']:.2f}–{pred['away_expected_goals']:.2f}"
+                    f"⚽ <b>{match['home_team']} vs {match['away_team']}</b>"
+                    f" | {match['league']} | {date_str} COL\n"
+                    f"xG {pred['home_expected_goals']:.2f}–{pred['away_expected_goals']:.2f}"
+                    f" | 1X2: {hw*100:.0f}%/{dr*100:.0f}%/{aw*100:.0f}%"
                 ),
                 "lines": market_lines,
                 "best_edge": best_edge,
@@ -574,17 +578,19 @@ async def _run_analysis(update: Update, only_today: bool = False):
     """
     Handler async: responde inmediatamente, corre el cómputo en un thread
     separado (asyncio.to_thread) para no bloquear el event loop, y envía
-    los resultados cuando termina.
+    un mensaje único consolidado apto para copiar y pegar en otro proyecto AI.
     """
     import asyncio
-    scope = "hoy" if only_today else "próximos 7 días"
+    from datetime import datetime
+    import pytz
+
+    scope = "hoy" if only_today else "próximos 3 días"
     await update.message.reply_text(
         f"⚙️ <b>Analizando partidos ({scope})...</b>\n"
         "Entrenando modelo Dixon-Coles, espera ~30 segundos.",
         parse_mode="HTML",
     )
 
-    # Todo el cómputo pesado corre en un thread del pool — no bloquea asyncio
     try:
         data = await asyncio.wait_for(
             asyncio.to_thread(_compute_analysis, only_today),
@@ -607,62 +613,95 @@ async def _run_analysis(update: Update, only_today: bool = False):
         )
         return
 
-    # Manejar errores
     if "error" in data:
         await update.message.reply_text(f"❌ {data['error']}", parse_mode="HTML")
         return
 
     if "empty" in data:
-        scope_str = "hoy" if data["only_today"] else "los próximos 7 días"
+        scope_str = "hoy" if data["only_today"] else "los próximos 3 días"
         await update.message.reply_text(
             f"📭 No hay partidos scheduled para {scope_str} en la DB.\n"
             "Puede que las cuotas aún no se hayan descargado. "
-            "Prueba en unos minutos o usa /diagnostico.",
+            "Prueba en unos minutos o usa /diagnostico para verificar qué partidos hay en DB.",
             parse_mode="HTML",
         )
         return
 
-    results = data["results"]
+    results           = data["results"]
     matches_sin_cuotas = data["matches_sin_cuotas"]
-    n_hist = data["n_historical"]
-    min_edge = data["min_edge"]
+    n_hist            = data["n_historical"]
+    min_edge          = data["min_edge"]
 
     if not results:
-        msg = "📭 Ningún partido tiene cuotas disponibles aún.\n\nEspera a que el scheduler descargue las cuotas (8 AM o 2 PM COL) o usa /diagnostico para verificar qué partidos hay en DB."
+        msg = (
+            "📭 Ningún partido tiene cuotas disponibles aún.\n\n"
+            "Espera a que el scheduler descargue las cuotas (8 AM o 2 PM COL) "
+            "o usa /diagnostico para verificar qué partidos hay en DB."
+        )
         if matches_sin_cuotas:
             msg += f"\n\nPartidos sin cuotas ({len(matches_sin_cuotas)}):\n"
             msg += "\n".join(f"  • {m}" for m in matches_sin_cuotas[:10])
         await update.message.reply_text(msg, parse_mode="HTML")
         return
 
-    # Resumen
-    value_count = sum(1 for r in results if r["best_edge"] >= min_edge)
-    pos_count = sum(1 for r in results if 0 <= r["best_edge"] < min_edge)
-    neg_count = sum(1 for r in results if r["best_edge"] < 0)
-    header_msg = (
-        f"📊 <b>Análisis completo — {len(results)} partido(s)</b>\n"
-        f"✅ Value (edge ≥{min_edge*100:.0f}%): <b>{value_count}</b>\n"
-        f"🟡 Edge positivo (&lt;{min_edge*100:.0f}%): {pos_count}\n"
-        f"📉 Edge negativo: {neg_count}\n"
-        f"<i>Dixon-Coles | {n_hist} partidos históricos</i>"
-    )
-    await update.message.reply_text(header_msg, parse_mode="HTML")
+    # ── Construir mensaje único consolidado ─────────────────────────────────
+    BOGOTA_TZ = pytz.timezone("America/Bogota")
+    now_str = datetime.now(BOGOTA_TZ).strftime("%d/%m %H:%M")
 
-    # Un mensaje por partido
-    for r in results:
-        msg = f"{r['header']}\n\n" + "\n".join(r["lines"])
-        try:
-            await update.message.reply_text(msg, parse_mode="HTML")
-        except Exception:
-            plain = msg.replace("<b>", "").replace("</b>", "").replace("<i>", "").replace("</i>", "")
-            await update.message.reply_text(plain)
+    value_results = [r for r in results if r["best_edge"] >= min_edge]
+    other_results  = [r for r in results if r["best_edge"] < min_edge]
 
+    lines = [
+        f"📊 <b>BetCol — {scope} | {now_str} COL</b>",
+        f"<i>Dixon-Coles · {n_hist} históricos · {len(results)} partidos analizados</i>",
+    ]
+
+    # Sección value bets (detallada)
+    if value_results:
+        lines += ["", f"✅ <b>VALUE BETS — {len(value_results)} (edge ≥{min_edge*100:.0f}%)</b>"]
+        for r in value_results:
+            lines += ["", r["header"]]
+            # Solo las líneas con ✅ (value bets reales)
+            vb_lines = [l for l in r["lines"] if "✅" in l]
+            lines += vb_lines if vb_lines else r["lines"]
+    else:
+        lines += ["", "📭 Sin value bets en este período"]
+
+    # Sección resto de partidos (una línea cada uno)
+    if other_results:
+        lines += ["", f"📉 <b>Resto — {len(other_results)} partidos:</b>"]
+        for r in other_results:
+            first_line = r["header"].split("\n")[0]   # "⚽ <b>Home vs Away</b> | Liga | Fecha"
+            lines.append(f"• {first_line} | edge={r['best_edge']*100:+.1f}%")
+
+    # Partidos sin cuotas
     if matches_sin_cuotas:
-        await update.message.reply_text(
-            f"⚠️ <b>{len(matches_sin_cuotas)} partido(s) sin cuotas</b>:\n"
-            + "\n".join(f"  • {m}" for m in matches_sin_cuotas[:15]),
-            parse_mode="HTML",
-        )
+        sin_str = ", ".join(matches_sin_cuotas[:5])
+        if len(matches_sin_cuotas) > 5:
+            sin_str += f" (+{len(matches_sin_cuotas)-5} más)"
+        lines += ["", f"⚠️ Sin cuotas: {sin_str}"]
+
+    # ── Enviar en chunks de máx 3800 chars (límite Telegram ~4096) ──────────
+    MAX_LEN = 3800
+    chunks, current, cur_len = [], [], 0
+    for line in lines:
+        line_len = len(line) + 1
+        if cur_len + line_len > MAX_LEN and current:
+            chunks.append("\n".join(current))
+            current, cur_len = [line], line_len
+        else:
+            current.append(line)
+            cur_len += line_len
+    if current:
+        chunks.append("\n".join(current))
+
+    for chunk in chunks:
+        try:
+            await update.message.reply_text(chunk, parse_mode="HTML")
+        except Exception:
+            plain = (chunk.replace("<b>", "").replace("</b>", "")
+                         .replace("<i>", "").replace("</i>", ""))
+            await update.message.reply_text(plain)
 
 
 async def _check_bootstrap_ready(update: Update) -> bool:

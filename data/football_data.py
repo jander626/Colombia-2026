@@ -81,7 +81,10 @@ def download_historical_data(leagues: dict = None, seasons: list = None):
 
     total = 0
     for league_name, league_info in leagues.items():
-        code = league_info["football_data_code"]
+        code = league_info.get("football_data_code")
+        if not code:
+            log.info(f"  -> {league_name}: sin datos históricos en football-data.co.uk (solo cuotas)")
+            continue
         for season in seasons:
             log.info(f"Descargando {league_name} temporada {season}...")
             df = _download_csv(code, season)
@@ -112,7 +115,9 @@ def update_current_season(leagues: dict = None):
 
     total = 0
     for league_name, league_info in leagues.items():
-        code = league_info["football_data_code"]
+        code = league_info.get("football_data_code")
+        if not code:
+            continue
         log.info(f"Actualizando temporada actual {season} para {league_name}...")
         df = _download_csv(code, season)
         if df is not None and not df.empty:

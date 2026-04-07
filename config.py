@@ -21,6 +21,7 @@ MAX_STAKE_PCT = float(os.getenv("MAX_STAKE_PCT", "0.05"))
 DEFAULT_BANKROLL = float(os.getenv("DEFAULT_BANKROLL", "500000"))
 
 LEAGUES = {
+    # ── Ligas con datos históricos completos (football-data.co.uk + odds) ──
     "Premier League": {
         "football_data_code": "E0",
         "odds_api_key": "soccer_epl",
@@ -40,6 +41,32 @@ LEAGUES = {
     "Ligue 1": {
         "football_data_code": "F1",
         "odds_api_key": "soccer_france_ligue_one",
+    },
+    "Eredivisie": {
+        "football_data_code": "N1",
+        "odds_api_key": "soccer_netherlands_eredivisie",
+    },
+    "Primeira Liga": {
+        "football_data_code": "P1",
+        "odds_api_key": "soccer_portugal_primeira_liga",
+    },
+    "Süper Lig": {
+        "football_data_code": "T1",
+        "odds_api_key": "soccer_turkey_super_league",
+    },
+    "Belgian First Division": {
+        "football_data_code": "B1",
+        "odds_api_key": "soccer_belgium_first_div",
+    },
+    # ── Competencias europeas: solo cuotas (equipos ya están en el modelo
+    #    a través de sus ligas domésticas; equipos desconocidos usan media) ──
+    "Champions League": {
+        "football_data_code": None,
+        "odds_api_key": "soccer_uefa_champs_league",
+    },
+    "Europa League": {
+        "football_data_code": None,
+        "odds_api_key": "soccer_uefa_europa_league",
     },
 }
 

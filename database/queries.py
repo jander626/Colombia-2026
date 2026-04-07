@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 from database.models import Match, Odds, Prediction, Alert, UserBet, Team
 
 
-def get_upcoming_matches(db: Session, days_ahead: int = 7):
+def get_upcoming_matches(db: Session, days_ahead: int = 3):
     """Partidos programados en los próximos N días."""
     now = datetime.now(timezone.utc)
     cutoff = now + timedelta(days=days_ahead)
