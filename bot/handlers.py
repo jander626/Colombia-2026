@@ -517,6 +517,7 @@ def _compute_analysis(only_today: bool) -> dict:
     matches_sin_cuotas = []
 
     with get_db() as db:
+        from database.queries import get_notified_markets_for_match
         for match in matches_data:
             odds = get_best_odds_by_market(db, match["id"])
             if not odds:
@@ -529,22 +530,45 @@ def _compute_analysis(only_today: bool) -> dict:
                 log.warning(f"[ANALIZAR] Error prediciendo {match['home_team']} vs {match['away_team']}: {e}")
                 continue
 
-            market_lines = []
+            # Mercados ya notificados para este partido (en Alert table)
+            notified = get_notified_markets_for_match(db, match["id"])
+
+            new_vb_lines  = []   # value bets nuevas (nunca notificadas)
+            seen_vb_lines = []   # value bets ya notificadas antes
+            other_lines   = []   # mercados sin edge positivo suficiente
+            new_vb_data   = []   # datos para guardar en DB después de mostrar
             best_edge = -999
+
             for model_key, odds_key in MARKETS:
                 if odds_key not in odds:
                     continue
-                mp = pred.get(model_key, 0)
+                mp   = pred.get(model_key, 0)
                 best = odds[odds_key]["odds"]
-                bm = odds[odds_key]["bookmaker"]
+                bm   = odds[odds_key]["bookmaker"]
                 edge = (mp * best) - 1
                 best_edge = max(best_edge, edge)
-                flag = " ✅" if edge >= MIN_EDGE else (" 🟡" if edge >= 0 else "")
-                market_lines.append(
+                line = (
                     f"  {MARKET_LABELS.get(model_key, model_key)}: "
                     f"mod={mp*100:.0f}% cuota={best:.2f}({bm}) "
-                    f"edge={edge*100:+.1f}%{flag}"
+                    f"edge={edge*100:+.1f}%"
                 )
+                if edge >= MIN_EDGE:
+                    if model_key in notified:
+                        seen_vb_lines.append(line + " ✅ (ya notificado)")
+                    else:
+                        new_vb_lines.append(line + " ✅ NUEVO")
+                        new_vb_data.append({
+                            "match_id": match["id"],
+                            "market": model_key,
+                            "model_prob": mp,
+                            "best_odds": best,
+                            "bookmaker": bm,
+                            "edge": edge,
+                        })
+                elif edge >= 0:
+                    other_lines.append(line + " 🟡")
+                else:
+                    other_lines.append(line)
 
             match_date_col = match["match_date"]
             if match_date_col.tzinfo:
@@ -555,15 +579,19 @@ def _compute_analysis(only_today: bool) -> dict:
             dr = pred.get("draw", 0)
             aw = pred.get("away_win", 0)
             results.append({
+                "match_id":   match["id"],
                 "match_line": (
                     f"⚽ <b>{match['home_team']} vs {match['away_team']}</b> — {time_str} COL\n"
                     f"xG {pred['home_expected_goals']:.2f}–{pred['away_expected_goals']:.2f}"
                     f" | 1X2: {hw*100:.0f}%/{dr*100:.0f}%/{aw*100:.0f}%"
                 ),
-                "lines": market_lines,
-                "best_edge": best_edge,
-                "match_date": match["match_date"],
-                "league": match["league"],
+                "new_vb_lines":  new_vb_lines,
+                "seen_vb_lines": seen_vb_lines,
+                "other_lines":   other_lines,
+                "new_vb_data":   new_vb_data,
+                "best_edge":     best_edge,
+                "match_date":    match["match_date"],
+                "league":        match["league"],
             })
 
     # Ordenar cronológicamente: primero por fecha, luego por liga
@@ -651,47 +679,59 @@ async def _run_analysis(update: Update, only_today: bool = False):
     now_str = datetime.now(BOGOTA_TZ).strftime("%d/%m %H:%M")
     DIAS_ES = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"]
 
-    value_count = sum(1 for r in results if r["best_edge"] >= min_edge)
+    new_vb_count  = sum(len(r["new_vb_lines"])  for r in results)
+    seen_vb_count = sum(len(r["seen_vb_lines"]) for r in results)
 
     lines = [
         f"📊 <b>BetCol — {scope} | {now_str} COL</b>",
         f"<i>Dixon-Coles · {n_hist} históricos · {len(results)} partidos"
-        + (f" · ✅ {value_count} value bets" if value_count else "") + "</i>",
+        + (f" · ✅ {new_vb_count} nuevas" if new_vb_count else "")
+        + (f" · 🔁 {seen_vb_count} ya notificadas" if seen_vb_count else "") + "</i>",
     ]
 
     current_date_key = None
     current_league   = None
+    all_new_vb_data  = []   # para guardar en DB al final
 
     for r in results:
-        # Convertir fecha a Bogotá para agrupar
         dt = r["match_date"]
         if hasattr(dt, "tzinfo") and dt.tzinfo:
             dt = dt.astimezone(BOGOTA_TZ)
         date_key     = dt.strftime("%Y-%m-%d")
         date_display = f"{DIAS_ES[dt.weekday()]} {dt.strftime('%d/%m')}"
         league       = r["league"]
-        is_value     = r["best_edge"] >= min_edge
 
-        # Cabecera de fecha (cuando cambia el día)
+        # Cabecera de fecha
         if date_key != current_date_key:
             lines += ["", f"━━ 📅 <b>{date_display}</b> ━━"]
             current_date_key = date_key
             current_league   = None
 
-        # Cabecera de liga (cuando cambia la liga dentro del día)
+        # Cabecera de liga
         if league != current_league:
             lines.append(f"<b>{league}</b>")
             current_league = league
 
-        # Línea del partido
         lines.append(r["match_line"])
 
-        if is_value:
-            # Mostrar solo las líneas con ✅
-            vb_lines = [l for l in r["lines"] if "✅" in l]
-            lines += vb_lines if vb_lines else r["lines"]
+        if r["new_vb_lines"]:
+            lines += r["new_vb_lines"]
+            all_new_vb_data += r["new_vb_data"]
+        elif r["seen_vb_lines"]:
+            # No repetir detalle, solo indicar que ya fue notificado
+            lines.append(f"  🔁 Value bet ya notificada — usa /hoy para ver detalle")
         else:
             lines.append(f"  mejor edge: {r['best_edge']*100:+.1f}%")
+
+    # Resumen de ya notificadas (compacto al final)
+    seen_matches = [r for r in results if r["seen_vb_lines"] and not r["new_vb_lines"]]
+    if seen_matches:
+        lines += ["", f"🔁 <b>Ya notificados anteriormente ({seen_vb_count} mercados):</b>"]
+        for r in seen_matches:
+            dt = r["match_date"]
+            if hasattr(dt, "tzinfo") and dt.tzinfo:
+                dt = dt.astimezone(BOGOTA_TZ)
+            lines.append(f"  • {r['match_line'].split(chr(10))[0]} ({r['league']})")
 
     # Partidos sin cuotas
     if matches_sin_cuotas:
@@ -721,6 +761,58 @@ async def _run_analysis(update: Update, only_today: bool = False):
             plain = (chunk.replace("<b>", "").replace("</b>", "")
                          .replace("<i>", "").replace("</i>", ""))
             await update.message.reply_text(plain)
+
+    # Guardar nuevas value bets en DB para no repetirlas en futuras llamadas
+    if all_new_vb_data:
+        _save_analizar_alerts(all_new_vb_data)
+        log.info(f"[ANALIZAR] {len(all_new_vb_data)} nuevas value bets registradas en Alert table.")
+
+
+def _save_analizar_alerts(vb_data: list):
+    """Guarda predicciones + alertas para las value bets mostradas via /analizar."""
+    from database.models import Prediction as PredModel, Alert as AlertModel
+    try:
+        with get_db() as db:
+            for item in vb_data:
+                # Upsert de Prediction (para obtener/crear el ID)
+                existing = db.query(PredModel).filter(
+                    PredModel.match_id == item["match_id"],
+                    PredModel.market  == item["market"],
+                ).first()
+                if existing:
+                    existing.model_probability = item["model_prob"]
+                    existing.best_odds         = item["best_odds"]
+                    existing.bookmaker         = item["bookmaker"]
+                    existing.edge              = item["edge"]
+                    existing.is_value_bet      = True
+                    db.flush()
+                    pred_id = existing.id
+                else:
+                    new_pred = PredModel(
+                        match_id          = item["match_id"],
+                        market            = item["market"],
+                        model_probability = item["model_prob"],
+                        best_odds         = item["best_odds"],
+                        bookmaker         = item["bookmaker"],
+                        edge              = item["edge"],
+                        is_value_bet      = True,
+                    )
+                    db.add(new_pred)
+                    db.flush()
+                    pred_id = new_pred.id
+
+                # Solo crear Alert si no existe ya
+                already = db.query(AlertModel).filter(
+                    AlertModel.prediction_id == pred_id
+                ).first()
+                if not already:
+                    db.add(AlertModel(
+                        prediction_id     = pred_id,
+                        match_id          = item["match_id"],
+                        message_text      = f"/analizar: {item['market']} edge={item['edge']*100:+.1f}%",
+                    ))
+    except Exception as e:
+        log.error(f"[ANALIZAR] Error guardando alerts: {e}")
 
 
 async def _check_bootstrap_ready(update: Update) -> bool:

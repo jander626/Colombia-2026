@@ -150,3 +150,14 @@ def get_historical_matches(db: Session, league: str = None, limit: int = 5000):
 def alert_already_sent(db: Session, prediction_id: int) -> bool:
     """Verificar si ya se envió alerta para esta predicción."""
     return db.query(Alert).filter(Alert.prediction_id == prediction_id).first() is not None
+
+
+def get_notified_markets_for_match(db: Session, match_id: int) -> set:
+    """Retorna el conjunto de mercados (strings) que ya tienen alerta enviada para este partido."""
+    rows = (
+        db.query(Prediction.market)
+        .join(Alert, Alert.prediction_id == Prediction.id)
+        .filter(Prediction.match_id == match_id)
+        .all()
+    )
+    return {r.market for r in rows}
