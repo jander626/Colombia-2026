@@ -75,21 +75,46 @@ async def cmd_diagnostico(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if db.query(Odds).filter(Odds.match_id == m.id).first()
         )
 
+        # Próximos 10 partidos (hasta 7 días) para mostrar en diagnóstico
+        from database.queries import get_upcoming_matches
+        next_matches = get_upcoming_matches(db, days_ahead=7)[:10]
+
+        # Total scheduled en DB (sin límite de fecha) para diagnóstico
+        total_sched_all = db.query(Match).filter(Match.status == "scheduled").count()
+
         best_pred = db.query(Prediction).order_by(Prediction.edge.desc()).first()
 
     api_ok = "✅" if ODDS_API_KEY else "❌ NO CONFIGURADA"
+
+    import pytz
+    BOGOTA_TZ = pytz.timezone("America/Bogota")
 
     lines = [
         "📊 <b>Diagnóstico del Sistema</b>\n",
         "<b>Base de Datos:</b>",
         f"  • Partidos históricos: <b>{total_hist}</b> {'✅' if total_hist >= 100 else '❌ insuficiente (mín 100)'}",
-        f"  • Partidos scheduled: {total_sched}",
+        f"  • Partidos scheduled (total DB): {total_sched_all}",
         f"  • Registros de cuotas: {total_odds}",
         f"  • Value bets guardadas: {total_value}",
         "",
-        "<b>Próximos 3 días:</b>",
+        "<b>Próximos 7 días (ventana de análisis):</b>",
         f"  • Partidos en agenda: {len(upcoming)}",
         f"  • Con cuotas disponibles: {upcoming_con_cuotas} {'✅' if upcoming_con_cuotas > 0 else '⚠️'}",
+    ]
+
+    if next_matches:
+        lines.append("")
+        lines.append("<b>Próximos partidos en DB:</b>")
+        for m in next_matches:
+            mdate = m.match_date
+            if mdate.tzinfo:
+                mdate = mdate.astimezone(BOGOTA_TZ)
+            has_odds = "📊" if db.query(Odds).filter(Odds.match_id == m.id).first() else "❌"
+            lines.append(f"  {has_odds} {mdate.strftime('%d/%m %H:%M')} COL — {m.home_team} vs {m.away_team} ({m.league})")
+    else:
+        lines.append("  ⚠️ Sin partidos en los próximos 7 días")
+
+    lines += [
         "",
         "<b>Históricos por liga:</b>",
     ]
@@ -457,7 +482,7 @@ def _compute_analysis(only_today: bool) -> dict:
                 .all()
             )
         else:
-            matches_raw = get_upcoming_matches(db, days_ahead=3)
+            matches_raw = get_upcoming_matches(db, days_ahead=7)
 
         if not matches_raw:
             return {"empty": True, "only_today": only_today}
@@ -552,7 +577,7 @@ async def _run_analysis(update: Update, only_today: bool = False):
     los resultados cuando termina.
     """
     import asyncio
-    scope = "hoy" if only_today else "próximos 3 días"
+    scope = "hoy" if only_today else "próximos 7 días"
     await update.message.reply_text(
         f"⚙️ <b>Analizando partidos ({scope})...</b>\n"
         "Entrenando modelo Dixon-Coles, espera ~30 segundos.",
@@ -588,7 +613,7 @@ async def _run_analysis(update: Update, only_today: bool = False):
         return
 
     if "empty" in data:
-        scope_str = "hoy" if data["only_today"] else "los próximos 3 días"
+        scope_str = "hoy" if data["only_today"] else "los próximos 7 días"
         await update.message.reply_text(
             f"📭 No hay partidos scheduled para {scope_str} en la DB.\n"
             "Puede que las cuotas aún no se hayan descargado. "
@@ -603,7 +628,7 @@ async def _run_analysis(update: Update, only_today: bool = False):
     min_edge = data["min_edge"]
 
     if not results:
-        msg = "📭 Ningún partido tiene cuotas disponibles aún.\n\nEspera a que el scheduler descargue las cuotas (8 AM o 2 PM COL) o usa /diagnostico."
+        msg = "📭 Ningún partido tiene cuotas disponibles aún.\n\nEspera a que el scheduler descargue las cuotas (8 AM o 2 PM COL) o usa /diagnostico para verificar qué partidos hay en DB."
         if matches_sin_cuotas:
             msg += f"\n\nPartidos sin cuotas ({len(matches_sin_cuotas)}):\n"
             msg += "\n".join(f"  • {m}" for m in matches_sin_cuotas[:10])

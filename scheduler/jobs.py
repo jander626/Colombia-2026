@@ -78,9 +78,9 @@ def run_predictions():
             # Obtener modelo (caché compartido — solo entrena si es necesario)
             model = get_or_train_model(df)
 
-            # Obtener partidos próximos (próximos 3 días para tener más candidatos)
-            upcoming = get_upcoming_matches(db, days_ahead=3)
-            log.info(f"[PRED] Partidos próximos (3 días): {len(upcoming)}")
+            # Obtener partidos próximos (próximos 7 días para cubrir la semana completa)
+            upcoming = get_upcoming_matches(db, days_ahead=7)
+            log.info(f"[PRED] Partidos próximos (7 días): {len(upcoming)}")
 
             if not upcoming:
                 log.warning("[PRED] No hay partidos próximos en DB. "
