@@ -549,23 +549,25 @@ def _compute_analysis(only_today: bool) -> dict:
             match_date_col = match["match_date"]
             if match_date_col.tzinfo:
                 match_date_col = match_date_col.astimezone(BOGOTA_TZ)
-            date_str = match_date_col.strftime("%d/%m %I:%M%p")
+            time_str = match_date_col.strftime("%H:%M")
 
             hw = pred.get("home_win", 0)
             dr = pred.get("draw", 0)
             aw = pred.get("away_win", 0)
             results.append({
-                "header": (
-                    f"⚽ <b>{match['home_team']} vs {match['away_team']}</b>"
-                    f" | {match['league']} | {date_str} COL\n"
+                "match_line": (
+                    f"⚽ <b>{match['home_team']} vs {match['away_team']}</b> — {time_str} COL\n"
                     f"xG {pred['home_expected_goals']:.2f}–{pred['away_expected_goals']:.2f}"
                     f" | 1X2: {hw*100:.0f}%/{dr*100:.0f}%/{aw*100:.0f}%"
                 ),
                 "lines": market_lines,
                 "best_edge": best_edge,
+                "match_date": match["match_date"],
+                "league": match["league"],
             })
 
-    results.sort(key=lambda x: x["best_edge"], reverse=True)
+    # Ordenar cronológicamente: primero por fecha, luego por liga
+    results.sort(key=lambda x: (x["match_date"], x["league"]))
     return {
         "results": results,
         "matches_sin_cuotas": matches_sin_cuotas,
@@ -644,35 +646,52 @@ async def _run_analysis(update: Update, only_today: bool = False):
         await update.message.reply_text(msg, parse_mode="HTML")
         return
 
-    # ── Construir mensaje único consolidado ─────────────────────────────────
+    # ── Construir mensaje único — agrupado por fecha y liga ─────────────────
     BOGOTA_TZ = pytz.timezone("America/Bogota")
     now_str = datetime.now(BOGOTA_TZ).strftime("%d/%m %H:%M")
+    DIAS_ES = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"]
 
-    value_results = [r for r in results if r["best_edge"] >= min_edge]
-    other_results  = [r for r in results if r["best_edge"] < min_edge]
+    value_count = sum(1 for r in results if r["best_edge"] >= min_edge)
 
     lines = [
         f"📊 <b>BetCol — {scope} | {now_str} COL</b>",
-        f"<i>Dixon-Coles · {n_hist} históricos · {len(results)} partidos analizados</i>",
+        f"<i>Dixon-Coles · {n_hist} históricos · {len(results)} partidos"
+        + (f" · ✅ {value_count} value bets" if value_count else "") + "</i>",
     ]
 
-    # Sección value bets (detallada)
-    if value_results:
-        lines += ["", f"✅ <b>VALUE BETS — {len(value_results)} (edge ≥{min_edge*100:.0f}%)</b>"]
-        for r in value_results:
-            lines += ["", r["header"]]
-            # Solo las líneas con ✅ (value bets reales)
+    current_date_key = None
+    current_league   = None
+
+    for r in results:
+        # Convertir fecha a Bogotá para agrupar
+        dt = r["match_date"]
+        if hasattr(dt, "tzinfo") and dt.tzinfo:
+            dt = dt.astimezone(BOGOTA_TZ)
+        date_key     = dt.strftime("%Y-%m-%d")
+        date_display = f"{DIAS_ES[dt.weekday()]} {dt.strftime('%d/%m')}"
+        league       = r["league"]
+        is_value     = r["best_edge"] >= min_edge
+
+        # Cabecera de fecha (cuando cambia el día)
+        if date_key != current_date_key:
+            lines += ["", f"━━ 📅 <b>{date_display}</b> ━━"]
+            current_date_key = date_key
+            current_league   = None
+
+        # Cabecera de liga (cuando cambia la liga dentro del día)
+        if league != current_league:
+            lines.append(f"<b>{league}</b>")
+            current_league = league
+
+        # Línea del partido
+        lines.append(r["match_line"])
+
+        if is_value:
+            # Mostrar solo las líneas con ✅
             vb_lines = [l for l in r["lines"] if "✅" in l]
             lines += vb_lines if vb_lines else r["lines"]
-    else:
-        lines += ["", "📭 Sin value bets en este período"]
-
-    # Sección resto de partidos (una línea cada uno)
-    if other_results:
-        lines += ["", f"📉 <b>Resto — {len(other_results)} partidos:</b>"]
-        for r in other_results:
-            first_line = r["header"].split("\n")[0]   # "⚽ <b>Home vs Away</b> | Liga | Fecha"
-            lines.append(f"• {first_line} | edge={r['best_edge']*100:+.1f}%")
+        else:
+            lines.append(f"  mejor edge: {r['best_edge']*100:+.1f}%")
 
     # Partidos sin cuotas
     if matches_sin_cuotas:
