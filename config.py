@@ -10,6 +10,15 @@ if _env_file.exists():
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 ODDS_API_KEY = os.getenv("ODDS_API_KEY", "")
+
+# ── Gastos / Expense Analyzer ─────────────────────────────────────────────────
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
+# Ruta al JSON de la cuenta de servicio de Google, o el JSON en línea (para Railway)
+GOOGLE_SERVICE_ACCOUNT_JSON = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON", "")
+# ID de la carpeta raíz "Gastos" en Google Drive (obténlo de la URL de la carpeta)
+GOOGLE_DRIVE_FOLDER_ID = os.getenv("GOOGLE_DRIVE_FOLDER_ID", "")
+# ID del Google Spreadsheet maestro de gastos
+GOOGLE_SHEETS_ID = os.getenv("GOOGLE_SHEETS_ID", "")
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///data/betting_bot.db")
 # Railway provee URLs con prefijo "postgres://" pero SQLAlchemy 2.0 requiere "postgresql://"
 if DATABASE_URL.startswith("postgres://"):

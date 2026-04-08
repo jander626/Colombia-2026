@@ -1,6 +1,8 @@
+import json
 from datetime import datetime, timedelta, timezone
+from sqlalchemy import func
 from sqlalchemy.orm import Session
-from database.models import Match, Odds, Prediction, Alert, UserBet, Team
+from database.models import Match, Odds, Prediction, Alert, UserBet, Team, Expense
 
 
 def get_upcoming_matches(db: Session, days_ahead: int = 3):
@@ -161,3 +163,60 @@ def get_notified_markets_for_match(db: Session, match_id: int) -> set:
         .all()
     )
     return {r.market for r in rows}
+
+
+# ─── Gastos / Expenses ────────────────────────────────────────────────────────
+
+def save_expense(db: Session, data: dict, drive_url: str | None, telegram_file_id: str | None) -> Expense:
+    """Guarda un gasto en la base de datos local."""
+    expense = Expense(
+        merchant=data["merchant"],
+        date=data["date"],
+        category=data["category"],
+        items=json.dumps(data.get("items", []), ensure_ascii=False),
+        currency_original=data["currency_original"],
+        amount_original=data["amount_original"],
+        amount_cop=data["amount_cop"],
+        drive_url=drive_url,
+        notes=data.get("notes", ""),
+        telegram_file_id=telegram_file_id,
+    )
+    db.add(expense)
+    db.flush()
+    return expense
+
+
+def get_expenses_current_month(db: Session) -> list[Expense]:
+    """Gastos del mes en curso."""
+    now = datetime.now(timezone.utc)
+    prefix = now.strftime("%Y-%m")
+    return (
+        db.query(Expense)
+        .filter(Expense.date.like(f"{prefix}%"))
+        .order_by(Expense.date.desc())
+        .all()
+    )
+
+
+def get_expenses_last_days(db: Session, days: int = 7) -> list[Expense]:
+    """Gastos de los últimos N días."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
+    return (
+        db.query(Expense)
+        .filter(Expense.date >= cutoff)
+        .order_by(Expense.date.desc())
+        .all()
+    )
+
+
+def get_expenses_summary(expenses: list[Expense]) -> dict:
+    """Calcula totales y agrupación por categoría para una lista de gastos."""
+    total_cop = sum(e.amount_cop for e in expenses)
+    by_category: dict[str, float] = {}
+    for e in expenses:
+        by_category[e.category] = by_category.get(e.category, 0) + e.amount_cop
+    return {
+        "total_cop": total_cop,
+        "count": len(expenses),
+        "by_category": dict(sorted(by_category.items(), key=lambda x: x[1], reverse=True)),
+    }

@@ -1,10 +1,17 @@
+import asyncio
+import os
+import tempfile
+
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes, ConversationHandler, MessageHandler, filters
 from database.db import get_db
 from database.models import UserBet, Prediction, Match
-from database.queries import get_todays_value_bets, get_roi_stats, get_roi_by_league
+from database.queries import (
+    get_todays_value_bets, get_roi_stats, get_roi_by_league,
+    save_expense, get_expenses_current_month, get_expenses_last_days, get_expenses_summary,
+)
 from bot.alerts import format_value_bet_alert, MARKET_NAMES
-from config import DEFAULT_BANKROLL, TELEGRAM_TOKEN
+from config import DEFAULT_BANKROLL, TELEGRAM_TOKEN, GOOGLE_DRIVE_FOLDER_ID, GOOGLE_SHEETS_ID
 from utils.logger import log
 
 # Estados para ConversationHandler
@@ -27,7 +34,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "alertas cuando encuentro <b>value bets</b> con edge ≥ 5%.\n\n"
         "⚠️ <b>Importante:</b> Este bot NUNCA apuesta automáticamente. "
         "Siempre verificas la cuota en Betplay/Wplay antes de apostar.\n\n"
-        "<b>Comandos disponibles:</b>\n"
+        "<b>Apuestas:</b>\n"
         "/analizar — Analiza partidos próximos (todos los edges)\n"
         "/analizar_hoy — Igual pero solo partidos de hoy\n"
         "/hoy — Value bets detectadas hoy (edge ≥ 5%)\n"
@@ -37,6 +44,10 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/resultado — Registrar resultado de una apuesta\n"
         "/bankroll — Configurar tu bankroll actual\n"
         "/diagnostico — Estado del sistema y pipeline\n\n"
+        "<b>Gastos (foto de recibo):</b>\n"
+        "Envía una foto — El bot extrae comercio, monto y categoría\n"
+        "/gastos — Resumen de gastos del mes actual\n"
+        "/gastos_semana — Gastos de los últimos 7 días\n\n"
         "📊 Mercados: Over/Under 2.5 | BTTS | 1X2\n"
         "⚽ Ligas: Premier League, La Liga, Serie A, Bundesliga, Ligue 1"
     )
@@ -849,6 +860,161 @@ async def cmd_analizar_hoy(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _run_analysis(update, only_today=True)
 
 
+# ─── Gastos: handler de foto ──────────────────────────────────────────────────
+
+async def handle_receipt_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Recibe una foto, extrae datos del recibo y los guarda en Drive + Sheets + DB."""
+    await update.message.reply_text(
+        "Procesando recibo...",
+        parse_mode="HTML",
+    )
+
+    # Descargar la foto en la mejor resolución disponible
+    photo = update.message.photo[-1]
+    tg_file = await photo.get_file()
+
+    with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
+        tmp_path = tmp.name
+
+    try:
+        await tg_file.download_to_drive(tmp_path)
+
+        # Análisis + conversión de moneda (bloqueante → correr en thread)
+        from receipt.parser import process_receipt, format_receipt_message
+        data = await asyncio.to_thread(process_receipt, tmp_path)
+
+        drive_url = None
+        sheets_ok = False
+
+        # Subir a Google Drive si está configurado
+        if GOOGLE_DRIVE_FOLDER_ID:
+            try:
+                from storage.drive import upload_receipt, build_filename
+                import calendar
+
+                filename = build_filename(data, tmp_path)
+                year = data["date"][:4]
+                month_num = int(data["date"][5:7])
+                month_names = [
+                    "", "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+                    "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"
+                ]
+                month = month_names[month_num]
+                drive_url = await asyncio.to_thread(
+                    upload_receipt, tmp_path, filename, year, month
+                )
+            except Exception as e:
+                log.error(f"Error subiendo a Drive: {e}")
+                await update.message.reply_text(
+                    f"Advertencia: no se pudo subir a Drive ({e}). El gasto se guardó localmente.",
+                    parse_mode="HTML",
+                )
+
+        # Registrar en Google Sheets si está configurado
+        if GOOGLE_SHEETS_ID:
+            try:
+                from storage.sheets import append_expense
+                await asyncio.to_thread(append_expense, data, drive_url)
+                sheets_ok = True
+            except Exception as e:
+                log.error(f"Error registrando en Sheets: {e}")
+
+        # Guardar en DB local
+        with get_db() as db:
+            save_expense(db, data, drive_url, photo.file_id)
+
+        # Responder con resumen
+        from receipt.parser import format_receipt_message
+        msg = format_receipt_message(data, drive_url)
+        if sheets_ok:
+            msg += "\n\nGuardado en Google Sheets"
+        await update.message.reply_text(msg, parse_mode="HTML")
+
+    except Exception as e:
+        log.error(f"Error procesando recibo: {e}", exc_info=True)
+        await update.message.reply_text(
+            f"No pude procesar el recibo: <code>{e}</code>",
+            parse_mode="HTML",
+        )
+    finally:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+
+
+async def cmd_gastos(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Resumen de gastos del mes actual."""
+    with get_db() as db:
+        expenses = get_expenses_current_month(db)
+
+    if not expenses:
+        await update.message.reply_text(
+            "Sin gastos registrados este mes.\nEnvíame una foto de un recibo para empezar.",
+            parse_mode="HTML",
+        )
+        return
+
+    summary = get_expenses_summary(expenses)
+
+    cat_lines = "\n".join(
+        f"  • {cat}: ${total:,.0f} COP"
+        for cat, total in summary["by_category"].items()
+    )
+
+    recent = expenses[:5]
+    recent_lines = "\n".join(
+        f"  {e.date[5:]} {e.merchant} ${e.amount_cop:,.0f}"
+        for e in recent
+    )
+
+    from datetime import datetime
+    now = datetime.now()
+    month_name = [
+        "", "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+        "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"
+    ][now.month]
+
+    msg = (
+        f"<b>Gastos {month_name} {now.year}</b>\n\n"
+        f"Total: <b>${summary['total_cop']:,.0f} COP</b>\n"
+        f"Transacciones: {summary['count']}\n\n"
+        f"<b>Por categoría:</b>\n{cat_lines}\n\n"
+        f"<b>Últimos registros:</b>\n{recent_lines}"
+    )
+    await update.message.reply_text(msg, parse_mode="HTML")
+
+
+async def cmd_gastos_semana(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Resumen de gastos de los últimos 7 días."""
+    with get_db() as db:
+        expenses = get_expenses_last_days(db, days=7)
+
+    if not expenses:
+        await update.message.reply_text(
+            "Sin gastos en los últimos 7 días.",
+            parse_mode="HTML",
+        )
+        return
+
+    summary = get_expenses_summary(expenses)
+    cat_lines = "\n".join(
+        f"  • {cat}: ${total:,.0f} COP"
+        for cat, total in summary["by_category"].items()
+    )
+    expense_lines = "\n".join(
+        f"  {e.date[5:]} {e.merchant} ${e.amount_cop:,.0f}"
+        for e in expenses
+    )
+
+    msg = (
+        f"<b>Gastos ultimos 7 dias</b>\n\n"
+        f"Total: <b>${summary['total_cop']:,.0f} COP</b>\n"
+        f"Transacciones: {summary['count']}\n\n"
+        f"<b>Por categoría:</b>\n{cat_lines}\n\n"
+        f"<b>Detalle:</b>\n{expense_lines}"
+    )
+    await update.message.reply_text(msg, parse_mode="HTML")
+
+
 def build_application() -> Application:
     """Construye y configura la aplicación de Telegram."""
     app = Application.builder().token(TELEGRAM_TOKEN).build()
@@ -861,6 +1027,11 @@ def build_application() -> Application:
     app.add_handler(CommandHandler("stats", cmd_stats))
     app.add_handler(CommandHandler("roi", cmd_roi))
     app.add_handler(CommandHandler("diagnostico", cmd_diagnostico))
+
+    # Gastos: fotos y comandos
+    app.add_handler(MessageHandler(filters.PHOTO, handle_receipt_photo))
+    app.add_handler(CommandHandler("gastos", cmd_gastos))
+    app.add_handler(CommandHandler("gastos_semana", cmd_gastos_semana))
 
     # Conversación: registrar apuesta
     registrar_conv = ConversationHandler(

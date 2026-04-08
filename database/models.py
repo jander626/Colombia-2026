@@ -72,6 +72,23 @@ class Alert(Base):
     telegram_message_id = Column(Integer)
 
 
+class Expense(Base):
+    __tablename__ = "expenses"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    merchant = Column(Text, nullable=False)
+    date = Column(Text, nullable=False)  # YYYY-MM-DD
+    category = Column(Text, default="Otro")
+    items = Column(Text)  # JSON list serializado
+    currency_original = Column(Text, nullable=False, default="COP")
+    amount_original = Column(Float, nullable=False)
+    amount_cop = Column(Float, nullable=False)
+    drive_url = Column(Text)
+    notes = Column(Text)
+    telegram_file_id = Column(Text)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
 class UserBet(Base):
     __tablename__ = "user_bets"
 
