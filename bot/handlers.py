@@ -247,33 +247,33 @@ async def cmd_registrar(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         with get_db() as db:
             value_bets = get_upcoming_value_bets(db, days_ahead=3)
+
+            if not value_bets:
+                await update.message.reply_text(
+                    "📭 <b>Sin value bets activas en los próximos 3 días.</b>\n\n"
+                    "Usa /analizar para recalcular las predicciones primero.",
+                    parse_mode="HTML",
+                )
+                return ConversationHandler.END
+
+            lines = ["<b>Selecciona la apuesta que realizaste:</b>\n"]
+            bets_list = []
+            for i, (pred, match) in enumerate(value_bets, 1):
+                mdate = match.match_date
+                if mdate.tzinfo:
+                    mdate_col = mdate.astimezone(BOGOTA_TZ)
+                else:
+                    mdate_col = pytz.utc.localize(mdate).astimezone(BOGOTA_TZ)
+                date_str = mdate_col.strftime("%d/%m %H:%M")
+                market = MARKET_NAMES.get(pred.market, pred.market)
+                lines.append(
+                    f"<b>{i}.</b> {match.home_team} vs {match.away_team}\n"
+                    f"   📅 {date_str} COL · {market} @ {pred.best_odds:.2f} · edge +{pred.edge*100:.1f}%"
+                )
+                bets_list.append(pred.id)
     except Exception as e:
         await update.message.reply_text(f"❌ Error consultando apuestas: <code>{e}</code>", parse_mode="HTML")
         return ConversationHandler.END
-
-    if not value_bets:
-        await update.message.reply_text(
-            "📭 <b>Sin value bets activas en los próximos 3 días.</b>\n\n"
-            "Usa /analizar para recalcular las predicciones primero.",
-            parse_mode="HTML",
-        )
-        return ConversationHandler.END
-
-    lines = ["<b>Selecciona la apuesta que realizaste:</b>\n"]
-    bets_list = []
-    for i, (pred, match) in enumerate(value_bets, 1):
-        mdate = match.match_date
-        if mdate.tzinfo:
-            mdate_col = mdate.astimezone(BOGOTA_TZ)
-        else:
-            mdate_col = pytz.utc.localize(mdate).astimezone(BOGOTA_TZ)
-        date_str = mdate_col.strftime("%d/%m %H:%M")
-        market = MARKET_NAMES.get(pred.market, pred.market)
-        lines.append(
-            f"<b>{i}.</b> {match.home_team} vs {match.away_team}\n"
-            f"   📅 {date_str} COL · {market} @ {pred.best_odds:.2f} · edge +{pred.edge*100:.1f}%"
-        )
-        bets_list.append(pred.id)
 
     context.user_data["bets_list"] = bets_list
     await update.message.reply_text("\n".join(lines), parse_mode="HTML")
