@@ -84,12 +84,33 @@ async def cmd_diagnostico(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         # Próximos 10 partidos (hasta 7 días) para mostrar en diagnóstico
         from database.queries import get_upcoming_matches
-        next_matches = get_upcoming_matches(db, days_ahead=7)[:10]
+        next_matches_raw = get_upcoming_matches(db, days_ahead=7)[:10]
 
         # Total scheduled en DB (sin límite de fecha) para diagnóstico
         total_sched_all = db.query(Match).filter(Match.status == "scheduled").count()
 
-        best_pred = db.query(Prediction).order_by(Prediction.edge.desc()).first()
+        best_pred_raw = db.query(Prediction).order_by(Prediction.edge.desc()).first()
+
+        # Serializar objetos ORM antes de cerrar la sesión
+        next_matches_data = [
+            {
+                "match_date": m.match_date,
+                "home_team": m.home_team,
+                "away_team": m.away_team,
+                "league": m.league,
+                "has_odds": db.query(Odds).filter(Odds.match_id == m.id).first() is not None,
+            }
+            for m in next_matches_raw
+        ]
+        best_pred_data = (
+            {
+                "market": best_pred_raw.market,
+                "best_odds": best_pred_raw.best_odds,
+                "edge": best_pred_raw.edge,
+                "bookmaker": best_pred_raw.bookmaker,
+            }
+            if best_pred_raw else None
+        )
 
     api_ok = "✅" if ODDS_API_KEY else "❌ NO CONFIGURADA"
 
@@ -109,17 +130,17 @@ async def cmd_diagnostico(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"  • Con cuotas disponibles: {upcoming_con_cuotas} {'✅' if upcoming_con_cuotas > 0 else '⚠️'}",
     ]
 
-    if next_matches:
+    if next_matches_data:
         lines.append("")
         lines.append("<b>Próximos partidos en DB:</b>")
-        for m in next_matches:
-            mdate = m.match_date
+        for m in next_matches_data:
+            mdate = m["match_date"]
             if mdate.tzinfo:
                 mdate = mdate.astimezone(BOGOTA_TZ)
             else:
                 mdate = pytz.utc.localize(mdate).astimezone(BOGOTA_TZ)
-            has_odds = "📊" if db.query(Odds).filter(Odds.match_id == m.id).first() else "❌"
-            lines.append(f"  {has_odds} {mdate.strftime('%d/%m %H:%M')} COL — {m.home_team} vs {m.away_team} ({m.league})")
+            has_odds = "📊" if m["has_odds"] else "❌"
+            lines.append(f"  {has_odds} {mdate.strftime('%d/%m %H:%M')} COL — {m['home_team']} vs {m['away_team']} ({m['league']})")
     else:
         lines.append("  ⚠️ Sin partidos en los próximos 7 días")
 
@@ -143,10 +164,10 @@ async def cmd_diagnostico(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "<b>Mejor edge encontrado:</b>",
     ]
 
-    if best_pred:
+    if best_pred_data:
         lines.append(
-            f"  {best_pred.market} @ {best_pred.best_odds:.2f} → "
-            f"edge={best_pred.edge*100:+.1f}% ({best_pred.bookmaker})"
+            f"  {best_pred_data['market']} @ {best_pred_data['best_odds']:.2f} → "
+            f"edge={best_pred_data['edge']*100:+.1f}% ({best_pred_data['bookmaker']})"
         )
     else:
         lines.append("  Sin predicciones generadas aún")
@@ -160,18 +181,18 @@ async def cmd_hoy(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     bankroll = get_bankroll(user_id)
 
+    from bot.alerts import format_bets_consolidated
     with get_db() as db:
         value_bets = get_todays_value_bets(db)
 
-    if not value_bets:
-        await update.message.reply_text(
-            "📭 <b>Sin value bets hoy</b>\n\nNo se detectaron oportunidades con edge ≥ 5% para hoy.",
-            parse_mode="HTML",
-        )
-        return
+        if not value_bets:
+            await update.message.reply_text(
+                "📭 <b>Sin value bets hoy</b>\n\nNo se detectaron oportunidades con edge ≥ 5% para hoy.",
+                parse_mode="HTML",
+            )
+            return
 
-    from bot.alerts import format_bets_consolidated
-    msg = format_bets_consolidated(value_bets, bankroll)
+        msg = format_bets_consolidated(value_bets, bankroll)
 
     MAX_LEN = 3800
     if len(msg) <= MAX_LEN:
