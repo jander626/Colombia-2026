@@ -65,6 +65,126 @@ def format_value_bet_alert(match: Match, prediction: Prediction, bankroll: float
     return msg
 
 
+MARKET_SHORT = {
+    "over_2.5":  "Over2.5",
+    "under_2.5": "Under2.5",
+    "btts_yes":  "BTTS Sí",
+    "btts_no":   "BTTS No",
+    "home_win":  "Local",
+    "draw":      "Empate",
+    "away_win":  "Visitante",
+}
+
+
+def format_bets_consolidated(bets: list, bankroll: float = DEFAULT_BANKROLL,
+                              seen_markets: set = None) -> str:
+    """
+    Formatea todas las value bets en UN solo mensaje HTML.
+    Agrupa múltiples mercados del mismo partido en pocas líneas.
+    Fácil de leer en móvil y copiar/pegar en Claude AI.
+    seen_markets: set de "match_id:market" ya notificados (para /analizar).
+    """
+    DIAS_ES = {0: "Lunes", 1: "Martes", 2: "Miércoles", 3: "Jueves",
+               4: "Viernes", 5: "Sábado", 6: "Domingo"}
+    now_str = datetime.now(BOGOTA_TZ).strftime("%d/%m %H:%M")
+    if seen_markets is None:
+        seen_markets = set()
+
+    # Agrupar bets por (date_key, league, match_id)
+    from collections import defaultdict
+    groups = defaultdict(list)
+    match_meta = {}
+
+    for prediction, match in sorted(bets, key=lambda pb: pb[1].match_date):
+        match_date = match.match_date
+        if match_date.tzinfo:
+            mdate_col = match_date.astimezone(BOGOTA_TZ)
+        else:
+            mdate_col = pytz.utc.localize(match_date).astimezone(BOGOTA_TZ)
+
+        date_key = mdate_col.strftime("%Y-%m-%d")
+        key = (date_key, match.league, match.id)
+        groups[key].append(prediction)
+        match_meta[match.id] = (match, mdate_col)
+
+    new_count  = sum(1 for pred, match in bets
+                     if f"{match.id}:{pred.market}" not in seen_markets)
+    seen_count = len(bets) - new_count
+
+    header_parts = [f"Dixon-Coles · {new_count} nueva(s)"]
+    if seen_count:
+        header_parts.append(f"🔁 {seen_count} ya enviada(s)")
+
+    lines = [
+        f"🎯 <b>BetAnalyzer — {now_str} COL</b>",
+        f"<i>{' · '.join(header_parts)}</i>",
+    ]
+
+    current_date = None
+    current_league = None
+
+    for (date_key, league, match_id), preds in groups.items():
+        match, mdate_col = match_meta[match_id]
+        date_label = f"{DIAS_ES[mdate_col.weekday()]} {mdate_col.strftime('%d/%m')}"
+        time_str = mdate_col.strftime("%H:%M")
+
+        if date_key != current_date:
+            lines += ["", f"━━ <b>{date_label}</b> ━━"]
+            current_date = date_key
+            current_league = None
+
+        if league != current_league:
+            lines.append(f"<i>{league}</i>")
+            current_league = league
+
+        lines.append(f"⚽ <b>{match.home_team} vs {match.away_team}</b> · {time_str}")
+
+        for pred in sorted(preds, key=lambda p: -p.edge):
+            mk = f"{match_id}:{pred.market}"
+            is_seen = mk in seen_markets
+            ki = kelly.calculate_stake(
+                model_prob=pred.model_probability,
+                decimal_odds=pred.best_odds or 2.0,
+                bankroll=bankroll,
+            )
+            mshort = MARKET_SHORT.get(pred.market, pred.market)
+            icon = "🔁" if is_seen else ("✅" if pred.edge >= 0.08 else "🟡")
+            lines.append(
+                f"  {icon} {mshort}: mod={pred.model_probability*100:.0f}%"
+                f" cuota={pred.best_odds:.2f} edge=+{pred.edge*100:.1f}%"
+                f" stake={ki['stake_pct']}%"
+            )
+
+    lines += ["", "─────────────────────",
+              "⚠️ <i>Verificar cuota en Betplay/Wplay antes de apostar</i>"]
+    return "\n".join(lines)
+
+
+def _send_chunks(text: str, parse_mode: str = "HTML") -> int | None:
+    """Envía texto en chunks si supera el límite de Telegram (4096 chars)."""
+    MAX_LEN = 3800
+    if len(text) <= MAX_LEN:
+        return send_message_sync(text, parse_mode)
+
+    lines = text.split("\n")
+    chunks, current, cur_len = [], [], 0
+    for line in lines:
+        line_len = len(line) + 1
+        if cur_len + line_len > MAX_LEN and current:
+            chunks.append("\n".join(current))
+            current, cur_len = [line], line_len
+        else:
+            current.append(line)
+            cur_len += line_len
+    if current:
+        chunks.append("\n".join(current))
+
+    msg_id = None
+    for chunk in chunks:
+        msg_id = send_message_sync(chunk, parse_mode)
+    return msg_id
+
+
 def format_no_bets_message() -> str:
     return (
         "📭 <b>Sin value bets hoy</b>\n\n"
@@ -163,26 +283,23 @@ def send_daily_alerts(bankroll: float = DEFAULT_BANKROLL):
                 log.info("Mensaje 'sin value bets' enviado.")
             return 0
 
-        sent = 0
-        for i, (prediction, match) in enumerate(pending):
-            text = format_value_bet_alert(match, prediction, bankroll)
-            # Footer solo en el último mensaje
-            if i == len(pending) - 1:
-                text += format_odds_api_footer()
-            msg_id = send_message_sync(text)
+        # Enviar todas las value bets en UN solo mensaje consolidado
+        text = format_bets_consolidated(pending, bankroll)
+        text += format_odds_api_footer()
+        msg_id = _send_chunks(text)
 
-            # Registrar alerta enviada
+        # Registrar todas las alertas como enviadas
+        for prediction, match in pending:
             alert = Alert(
                 prediction_id=prediction.id,
                 match_id=match.id,
-                message_text=text,
+                message_text=f"consolidated: {prediction.market} edge={prediction.edge*100:+.1f}%",
                 telegram_message_id=msg_id,
             )
             db.add(alert)
-            sent += 1
 
-        log.info(f"Alertas enviadas: {sent} nuevas (de {len(value_bets)} value bets totales)")
-        return sent
+        log.info(f"Alertas enviadas: {len(pending)} nuevas consolidadas en 1 mensaje (de {len(value_bets)} value bets totales)")
+        return len(pending)
 
 
 def send_weekly_report():

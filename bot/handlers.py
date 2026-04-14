@@ -163,15 +163,27 @@ async def cmd_hoy(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    await update.message.reply_text(
-        f"🎯 <b>{len(value_bets)} value bet(s) para hoy:</b>",
-        parse_mode="HTML",
-    )
+    from bot.alerts import format_bets_consolidated
+    msg = format_bets_consolidated(value_bets, bankroll)
 
-    with get_db() as db:
-        for prediction, match in value_bets:
-            msg = format_value_bet_alert(match, prediction, bankroll)
-            await update.message.reply_text(msg, parse_mode="HTML")
+    MAX_LEN = 3800
+    if len(msg) <= MAX_LEN:
+        await update.message.reply_text(msg, parse_mode="HTML")
+    else:
+        lines = msg.split("\n")
+        chunks, current, cur_len = [], [], 0
+        for line in lines:
+            line_len = len(line) + 1
+            if cur_len + line_len > MAX_LEN and current:
+                chunks.append("\n".join(current))
+                current, cur_len = [line], line_len
+            else:
+                current.append(line)
+                cur_len += line_len
+        if current:
+            chunks.append("\n".join(current))
+        for chunk in chunks:
+            await update.message.reply_text(chunk, parse_mode="HTML")
 
 
 async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -539,6 +551,7 @@ def _compute_analysis(only_today: bool) -> dict:
             seen_vb_lines = []   # value bets ya notificadas antes
             other_lines   = []   # mercados sin edge positivo suficiente
             new_vb_data   = []   # datos para guardar en DB después de mostrar
+            seen_vb_data  = []   # datos de value bets ya notificadas
             best_edge = -999
 
             for model_key, odds_key in MARKETS:
@@ -554,19 +567,21 @@ def _compute_analysis(only_today: bool) -> dict:
                     f"mod={mp*100:.0f}% cuota={best:.2f}({bm}) "
                     f"edge={edge*100:+.1f}%"
                 )
+                vb_entry = {
+                    "match_id": match["id"],
+                    "market": model_key,
+                    "model_prob": mp,
+                    "best_odds": best,
+                    "bookmaker": bm,
+                    "edge": edge,
+                }
                 if edge >= MIN_EDGE:
                     if model_key in notified:
                         seen_vb_lines.append(line + " ✅ (ya notificado)")
+                        seen_vb_data.append(vb_entry)
                     else:
                         new_vb_lines.append(line + " ✅ NUEVO")
-                        new_vb_data.append({
-                            "match_id": match["id"],
-                            "market": model_key,
-                            "model_prob": mp,
-                            "best_odds": best,
-                            "bookmaker": bm,
-                            "edge": edge,
-                        })
+                        new_vb_data.append(vb_entry)
                 elif edge >= 0:
                     other_lines.append(line + " 🟡")
                 else:
@@ -584,6 +599,8 @@ def _compute_analysis(only_today: bool) -> dict:
             aw = pred.get("away_win", 0)
             results.append({
                 "match_id":   match["id"],
+                "home_team":  match["home_team"],
+                "away_team":  match["away_team"],
                 "match_line": (
                     f"⚽ <b>{match['home_team']} vs {match['away_team']}</b> — {time_str} COL\n"
                     f"xG {pred['home_expected_goals']:.2f}–{pred['away_expected_goals']:.2f}"
@@ -593,6 +610,7 @@ def _compute_analysis(only_today: bool) -> dict:
                 "seen_vb_lines": seen_vb_lines,
                 "other_lines":   other_lines,
                 "new_vb_data":   new_vb_data,
+                "seen_vb_data":  seen_vb_data,
                 "best_edge":     best_edge,
                 "match_date":    match["match_date"],
                 "league":        match["league"],
@@ -678,102 +696,77 @@ async def _run_analysis(update: Update, only_today: bool = False):
         await update.message.reply_text(msg, parse_mode="HTML")
         return
 
-    # ── Construir mensaje único — agrupado por fecha y liga ─────────────────
-    BOGOTA_TZ = pytz.timezone("America/Bogota")
-    now_str = datetime.now(BOGOTA_TZ).strftime("%d/%m %H:%M")
-    DIAS_ES = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"]
+    # ── Construir y enviar mensaje único usando format_bets_consolidated ──────
+    from bot.alerts import format_bets_consolidated, format_odds_api_footer, _send_chunks
+    from database.models import Prediction as PredModel, Match as MatchModel
 
-    new_vb_count  = sum(len(r["new_vb_lines"])  for r in results)
-    seen_vb_count = sum(len(r["seen_vb_lines"]) for r in results)
-
-    lines = [
-        f"📊 <b>BetCol — {scope} | {now_str} COL</b>",
-        f"<i>Dixon-Coles · {n_hist} históricos · {len(results)} partidos"
-        + (f" · ✅ {new_vb_count} nuevas" if new_vb_count else "")
-        + (f" · 🔁 {seen_vb_count} ya notificadas" if seen_vb_count else "") + "</i>",
-    ]
-
-    current_date_key = None
-    current_league   = None
-    all_new_vb_data  = []   # para guardar en DB al final
+    # 1. Separar nuevas vs ya notificadas y construir seen_markets_set
+    all_new_vb_data = []
+    seen_markets_set = set()
+    all_vb_raw = []  # (match_id, market, is_seen)
 
     for r in results:
-        dt = r["match_date"]
-        if hasattr(dt, "tzinfo") and dt.tzinfo:
-            dt = dt.astimezone(BOGOTA_TZ)
-        else:
-            dt = pytz.utc.localize(dt).astimezone(BOGOTA_TZ)
-        date_key     = dt.strftime("%Y-%m-%d")
-        date_display = f"{DIAS_ES[dt.weekday()]} {dt.strftime('%d/%m')}"
-        league       = r["league"]
+        match_id = r["match_id"]
+        for vb in r.get("new_vb_data", []):
+            all_new_vb_data.append(vb)
+            all_vb_raw.append((match_id, vb["market"]))
+        for vb in r.get("seen_vb_data", []):
+            seen_markets_set.add(f"{match_id}:{vb['market']}")
+            all_vb_raw.append((match_id, vb["market"]))
 
-        # Cabecera de fecha
-        if date_key != current_date_key:
-            lines += ["", f"━━ 📅 <b>{date_display}</b> ━━"]
-            current_date_key = date_key
-            current_league   = None
-
-        # Cabecera de liga
-        if league != current_league:
-            lines.append(f"<b>{league}</b>")
-            current_league = league
-
-        lines.append(r["match_line"])
-
-        if r["new_vb_lines"]:
-            lines += r["new_vb_lines"]
-            all_new_vb_data += r["new_vb_data"]
-        elif r["seen_vb_lines"]:
-            # No repetir detalle, solo indicar que ya fue notificado
-            lines.append(f"  🔁 Value bet ya notificada — usa /hoy para ver detalle")
-        else:
-            lines.append(f"  mejor edge: {r['best_edge']*100:+.1f}%")
-
-    # Resumen de ya notificadas (compacto al final)
-    seen_matches = [r for r in results if r["seen_vb_lines"] and not r["new_vb_lines"]]
-    if seen_matches:
-        lines += ["", f"🔁 <b>Ya notificados anteriormente ({seen_vb_count} mercados):</b>"]
-        for r in seen_matches:
-            dt = r["match_date"]
-            if hasattr(dt, "tzinfo") and dt.tzinfo:
-                dt = dt.astimezone(BOGOTA_TZ)
-            else:
-                dt = pytz.utc.localize(dt).astimezone(BOGOTA_TZ)
-            lines.append(f"  • {r['match_line'].split(chr(10))[0]} ({r['league']})")
-
-    # Partidos sin cuotas
-    if matches_sin_cuotas:
-        sin_str = ", ".join(matches_sin_cuotas[:5])
-        if len(matches_sin_cuotas) > 5:
-            sin_str += f" (+{len(matches_sin_cuotas)-5} más)"
-        lines += ["", f"⚠️ Sin cuotas: {sin_str}"]
-
-    # ── Enviar en chunks de máx 3800 chars (límite Telegram ~4096) ──────────
-    MAX_LEN = 3800
-    chunks, current, cur_len = [], [], 0
-    for line in lines:
-        line_len = len(line) + 1
-        if cur_len + line_len > MAX_LEN and current:
-            chunks.append("\n".join(current))
-            current, cur_len = [line], line_len
-        else:
-            current.append(line)
-            cur_len += line_len
-    if current:
-        chunks.append("\n".join(current))
-
-    for chunk in chunks:
-        try:
-            await update.message.reply_text(chunk, parse_mode="HTML")
-        except Exception:
-            plain = (chunk.replace("<b>", "").replace("</b>", "")
-                         .replace("<i>", "").replace("</i>", ""))
-            await update.message.reply_text(plain)
-
-    # Guardar nuevas value bets en DB para no repetirlas en futuras llamadas
+    # 2. Guardar nuevas en DB PRIMERO (para que existan cuando consultemos ORM)
     if all_new_vb_data:
         _save_analizar_alerts(all_new_vb_data)
         log.info(f"[ANALIZAR] {len(all_new_vb_data)} nuevas value bets registradas en Alert table.")
+
+    # 3. Si no hay ninguna value bet, informar y salir
+    if not all_vb_raw:
+        scope_str = "hoy" if only_today else "los próximos 3 días"
+        best_lines = []
+        for r in results[:5]:
+            best_lines.append(f"  • {r['home_team']} vs {r['away_team']}: mejor edge {r['best_edge']*100:+.1f}%")
+        msg = (
+            f"📭 <b>Sin value bets</b> (edge ≥ {min_edge*100:.0f}%) para {scope_str}.\n\n"
+            + ("\n".join(best_lines) if best_lines else "")
+        )
+        await update.message.reply_text(msg, parse_mode="HTML")
+        return
+
+    # 4. Consultar ORM objects desde DB (ahora todas las predicciones existen)
+    all_vb_pairs = []
+    with get_db() as db:
+        for match_id, market in all_vb_raw:
+            pred = db.query(PredModel).filter(
+                PredModel.match_id == match_id,
+                PredModel.market == market,
+            ).first()
+            match_obj = db.query(MatchModel).filter(MatchModel.id == match_id).first()
+            if pred and match_obj:
+                all_vb_pairs.append((pred, match_obj))
+
+    # 5. Formatear y enviar en un único mensaje
+    bankroll = get_bankroll(update.effective_user.id)
+    msg = format_bets_consolidated(all_vb_pairs, bankroll, seen_markets=seen_markets_set)
+    msg += format_odds_api_footer()
+
+    MAX_LEN = 3800
+    if len(msg) <= MAX_LEN:
+        await update.message.reply_text(msg, parse_mode="HTML")
+    else:
+        lines = msg.split("\n")
+        chunks, current, cur_len = [], [], 0
+        for line in lines:
+            line_len = len(line) + 1
+            if cur_len + line_len > MAX_LEN and current:
+                chunks.append("\n".join(current))
+                current, cur_len = [line], line_len
+            else:
+                current.append(line)
+                cur_len += line_len
+        if current:
+            chunks.append("\n".join(current))
+        for chunk in chunks:
+            await update.message.reply_text(chunk, parse_mode="HTML")
 
 
 def _save_analizar_alerts(vb_data: list):
