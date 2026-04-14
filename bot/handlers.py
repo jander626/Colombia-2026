@@ -109,6 +109,8 @@ async def cmd_diagnostico(update: Update, context: ContextTypes.DEFAULT_TYPE):
             mdate = m.match_date
             if mdate.tzinfo:
                 mdate = mdate.astimezone(BOGOTA_TZ)
+            else:
+                mdate = pytz.utc.localize(mdate).astimezone(BOGOTA_TZ)
             has_odds = "📊" if db.query(Odds).filter(Odds.match_id == m.id).first() else "❌"
             lines.append(f"  {has_odds} {mdate.strftime('%d/%m %H:%M')} COL — {m.home_team} vs {m.away_team} ({m.league})")
     else:
@@ -573,6 +575,8 @@ def _compute_analysis(only_today: bool) -> dict:
             match_date_col = match["match_date"]
             if match_date_col.tzinfo:
                 match_date_col = match_date_col.astimezone(BOGOTA_TZ)
+            else:
+                match_date_col = pytz.utc.localize(match_date_col).astimezone(BOGOTA_TZ)
             time_str = match_date_col.strftime("%H:%M")
 
             hw = pred.get("home_win", 0)
@@ -697,6 +701,8 @@ async def _run_analysis(update: Update, only_today: bool = False):
         dt = r["match_date"]
         if hasattr(dt, "tzinfo") and dt.tzinfo:
             dt = dt.astimezone(BOGOTA_TZ)
+        else:
+            dt = pytz.utc.localize(dt).astimezone(BOGOTA_TZ)
         date_key     = dt.strftime("%Y-%m-%d")
         date_display = f"{DIAS_ES[dt.weekday()]} {dt.strftime('%d/%m')}"
         league       = r["league"]
@@ -731,6 +737,8 @@ async def _run_analysis(update: Update, only_today: bool = False):
             dt = r["match_date"]
             if hasattr(dt, "tzinfo") and dt.tzinfo:
                 dt = dt.astimezone(BOGOTA_TZ)
+            else:
+                dt = pytz.utc.localize(dt).astimezone(BOGOTA_TZ)
             lines.append(f"  • {r['match_line'].split(chr(10))[0]} ({r['league']})")
 
     # Partidos sin cuotas

@@ -40,7 +40,8 @@ def format_value_bet_alert(match: Match, prediction: Prediction, bankroll: float
     if match_date.tzinfo is not None:
         match_date_col = match_date.astimezone(BOGOTA_TZ)
     else:
-        match_date_col = BOGOTA_TZ.localize(match_date)
+        # Naive datetime desde DB → asumir UTC, luego convertir a COL
+        match_date_col = pytz.utc.localize(match_date).astimezone(BOGOTA_TZ)
 
     date_str = match_date_col.strftime("%A %d %b %Y — %I:%M %p COL")
 
