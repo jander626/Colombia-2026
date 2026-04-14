@@ -101,6 +101,7 @@ def send_message_sync(text: str, parse_mode: str = "HTML") -> int | None:
 def format_odds_api_footer() -> str:
     """Genera línea de estado de la Odds API para adjuntar al final de las alertas."""
     import state
+    from config import ODDS_API_KEY_INDEX, ODDS_API_KEYS
     remaining = state.odds_api_remaining
     consumed = state.odds_api_last_consumed
 
@@ -109,12 +110,25 @@ def format_odds_api_footer() -> str:
 
     consumed_str = f"consumidos en este ciclo: {consumed}" if consumed is not None else ""
 
+    # Calcular siguiente key para mostrar en warnings
+    def _next_key_hint():
+        if ODDS_API_KEY_INDEX <= 0:
+            return ""
+        total = len([v for v in ODDS_API_KEYS.values() if v])
+        if total == 0:
+            return ""
+        next_idx = (ODDS_API_KEY_INDEX % total) + 1
+        return f" → próxima: Key #{next_idx}"
+
     if remaining <= 50:
-        status = f"🚨 <b>ATENCIÓN: solo quedan {remaining} requests</b> — cambia la API key pronto"
-    elif remaining <= 150:
-        status = f"⚠️ <b>Requests bajos: {remaining} restantes</b> — considera cambiar la API key"
+        hint = _next_key_hint()
+        status = f"🚨 <b>ATENCIÓN: solo quedan {remaining} requests</b>{hint} — actualiza en Railway"
+    elif remaining <= 100:
+        hint = _next_key_hint()
+        status = f"⚠️ <b>Requests bajos: {remaining} restantes</b>{hint}"
     else:
-        status = f"✅ Requests restantes: <b>{remaining}</b>"
+        key_label = f" (Key #{ODDS_API_KEY_INDEX})" if ODDS_API_KEY_INDEX > 0 else ""
+        status = f"✅ Requests restantes: <b>{remaining}</b>{key_label}"
 
     parts = [f"\n─────────────────────\n📡 <i>Odds API — {status}"]
     if consumed_str:

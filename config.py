@@ -10,6 +10,13 @@ if _env_file.exists():
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 ODDS_API_KEY = os.getenv("ODDS_API_KEY", "")
+# Rotación de keys: índice actual (1, 2 o 3) y lista completa
+ODDS_API_KEY_INDEX = int(os.getenv("ODDS_API_KEY_INDEX", "0"))  # 0 = no configurado
+ODDS_API_KEYS = {
+    1: os.getenv("ODDS_API_KEY_1", ""),
+    2: os.getenv("ODDS_API_KEY_2", ""),
+    3: os.getenv("ODDS_API_KEY_3", ""),
+}
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///data/betting_bot.db")
 # Railway provee URLs con prefijo "postgres://" pero SQLAlchemy 2.0 requiere "postgresql://"
 if DATABASE_URL.startswith("postgres://"):

@@ -3,8 +3,46 @@ from datetime import datetime, timezone
 from database.db import get_db
 from database.models import Odds
 from database.queries import get_match_by_teams_and_date, upsert_match
-from config import LEAGUES, ODDS_API_KEY, ODDS_API_BASE_URL
+from config import LEAGUES, ODDS_API_KEY, ODDS_API_BASE_URL, ODDS_API_KEY_INDEX, ODDS_API_KEYS
 from utils.logger import log
+
+_key_exhausted_notified = False  # evitar spam de notificaciones por 401
+
+
+def _notify_key_exhausted():
+    """Envía alerta a Telegram indicando que la key actual se agotó y cuál usar a continuación."""
+    global _key_exhausted_notified
+    if _key_exhausted_notified:
+        return
+    _key_exhausted_notified = True
+
+    total_keys = len([v for v in ODDS_API_KEYS.values() if v])
+    if ODDS_API_KEY_INDEX > 0 and total_keys > 0:
+        next_index = (ODDS_API_KEY_INDEX % total_keys) + 1
+        next_key = ODDS_API_KEYS.get(next_index, "")
+        key_display = f"<code>{next_key}</code>" if next_key else "<i>(no configurada)</i>"
+        msg = (
+            f"🚨 <b>API Key #{ODDS_API_KEY_INDEX} agotada</b>\n\n"
+            f"La key actual de The Odds API no tiene más requests.\n\n"
+            f"<b>Acción requerida:</b>\n"
+            f"1. Ve a Railway → Variables\n"
+            f"2. Cambia <code>ODDS_API_KEY</code> por la Key #{next_index}:\n"
+            f"   {key_display}\n"
+            f"3. Cambia <code>ODDS_API_KEY_INDEX</code> a <code>{next_index}</code>\n\n"
+            f"El bot se reiniciará automáticamente."
+        )
+    else:
+        msg = (
+            "🚨 <b>API Key de Odds agotada</b>\n\n"
+            "Actualiza <code>ODDS_API_KEY</code> en Railway con una nueva key."
+        )
+
+    try:
+        from bot.alerts import send_message_sync
+        send_message_sync(msg)
+        log.warning(f"[ODDS] Key #{ODDS_API_KEY_INDEX} agotada — notificación enviada a Telegram.")
+    except Exception as e:
+        log.error(f"[ODDS] No se pudo notificar agotamiento de key: {e}")
 
 
 def fetch_upcoming_odds(sport_key: str, timeout: int = 10) -> tuple[list, int | None]:
@@ -38,6 +76,7 @@ def fetch_upcoming_odds(sport_key: str, timeout: int = 10) -> tuple[list, int | 
         code = response.status_code
         if code == 401:
             log.error("Odds API: API key inválida o sin saldo.")
+            _notify_key_exhausted()
         elif code == 429:
             log.warning("Odds API: límite de requests alcanzado.")
         elif code == 503:
