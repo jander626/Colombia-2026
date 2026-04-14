@@ -256,10 +256,7 @@ def build_scheduler() -> BackgroundScheduler:
     # 9:00 AM — Enviar alertas
     scheduler.add_job(send_daily_alerts_job, CronTrigger(hour=9, minute=0, timezone=BOGOTA_TZ), id="send_alerts_am", misfire_grace_time=GRACE)
 
-    # 2:00 PM — Segunda revisión de cuotas
-    scheduler.add_job(fetch_and_save_odds, CronTrigger(hour=14, minute=0, timezone=BOGOTA_TZ), id="fetch_odds_pm", misfire_grace_time=GRACE)
-
-    # 2:30 PM — Recalcular y alertar cambios
+    # 2:30 PM — Recalcular predicciones y alertar (reutiliza cuotas del morning, sin nuevo fetch)
     scheduler.add_job(run_predictions_and_alert_changes, CronTrigger(hour=14, minute=30, timezone=BOGOTA_TZ), id="predictions_pm", misfire_grace_time=GRACE)
 
     # 11:00 PM — Actualizar resultados y P/L
@@ -271,5 +268,5 @@ def build_scheduler() -> BackgroundScheduler:
     # Lunes 7:30 AM — Resumen semanal
     scheduler.add_job(send_weekly_report_job, CronTrigger(day_of_week="mon", hour=7, minute=30, timezone=BOGOTA_TZ), id="weekly_report", misfire_grace_time=GRACE)
 
-    log.info("Scheduler configurado con 8 jobs.")
+    log.info("Scheduler configurado con 7 jobs.")
     return scheduler

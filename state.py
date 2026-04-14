@@ -19,3 +19,5 @@ bootstrap_ready = threading.Event()
 odds_api_remaining: int | None = None
 # Cuántos requests se consumieron en el último ciclo de fetch (11 ligas).
 odds_api_last_consumed: int | None = None
+# Timestamp UTC del último fetch exitoso de cuotas (para evitar re-fetches en redeploys).
+odds_api_last_fetch_utc: float | None = None  # time.time()

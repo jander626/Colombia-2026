@@ -45,9 +45,19 @@ def _bootstrap_data():
         else:
             log.info("[STARTUP] DB con datos suficientes, saltando descarga histórica.")
 
-        log.info("[STARTUP] Descargando cuotas actuales...")
-        from data.odds_api import fetch_and_save_all_odds
-        fetch_and_save_all_odds()
+        # Smart skip: si ya se descargaron cuotas en las últimas 20 horas, no volver a llamar a la API.
+        # Esto evita consumir requests en cada redeploy durante el mismo día.
+        import time as _time
+        import state as _state
+        _TWENTY_HOURS = 20 * 3600
+        _last_fetch = _state.odds_api_last_fetch_utc
+        if _last_fetch and (_time.time() - _last_fetch) < _TWENTY_HOURS:
+            _hours_ago = (_time.time() - _last_fetch) / 3600
+            log.info(f"[STARTUP] Cuotas recientes (hace {_hours_ago:.1f}h) — saltando fetch para ahorrar requests.")
+        else:
+            log.info("[STARTUP] Descargando cuotas actuales...")
+            from data.odds_api import fetch_and_save_all_odds
+            fetch_and_save_all_odds()
 
         log.info("[STARTUP] Corriendo predicciones iniciales...")
         from scheduler.jobs import run_predictions

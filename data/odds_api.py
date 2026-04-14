@@ -166,6 +166,8 @@ def fetch_and_save_all_odds() -> dict:
         if remaining_before is not None:
             consumed = remaining_before - last_remaining
         state.odds_api_last_consumed = consumed
+        import time
+        state.odds_api_last_fetch_utc = time.time()
 
     log.info(f"Fetch completado: {total} partidos | OK: {len(ok_leagues)} ligas | "
              f"Fallos: {len(failed_leagues)} ligas | Restantes: {last_remaining} | Consumidos: {consumed}")
