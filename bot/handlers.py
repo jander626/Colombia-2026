@@ -26,19 +26,26 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Analizo partidos de fútbol con el modelo Dixon-Coles y te envío "
         "alertas cuando encuentro <b>value bets</b> con edge ≥ 5%.\n\n"
         "⚠️ <b>Importante:</b> Este bot NUNCA apuesta automáticamente. "
-        "Siempre verificas la cuota en Betplay/Wplay antes de apostar.\n\n"
-        "<b>Comandos disponibles:</b>\n"
-        "/analizar — Analiza partidos próximos (todos los edges)\n"
-        "/analizar_hoy — Igual pero solo partidos de hoy\n"
-        "/hoy — Value bets detectadas hoy (edge ≥ 5%)\n"
-        "/stats — Estadísticas generales\n"
+        "Siempre verificás la cuota en Betplay/Wplay antes de apostar.\n\n"
+        "<b>📊 Análisis:</b>\n"
+        "/analizar — Value bets próximos 3 días\n"
+        "/analizar_hoy — Value bets solo de hoy\n"
+        "/hoy — Value bets guardadas hoy (rápido, sin recalcular)\n"
+        "/buscar Arsenal — Partidos próximos de un equipo\n"
+        "/proximos — Todos los partidos en agenda (7 días)\n\n"
+        "<b>📈 Seguimiento:</b>\n"
+        "/stats — Estadísticas generales de tus apuestas\n"
         "/roi — ROI detallado por liga\n"
+        "/apuestas — Historial de apuestas registradas\n"
         "/registrar — Registrar una apuesta realizada\n"
         "/resultado — Registrar resultado de una apuesta\n"
-        "/bankroll — Configurar tu bankroll actual\n"
-        "/diagnostico — Estado del sistema y pipeline\n\n"
+        "/bankroll — Configurar tu bankroll\n\n"
+        "<b>⚙️ Sistema:</b>\n"
+        "/api — Requests restantes de Odds API\n"
+        "/forzar — Fuerza predicciones + alertas ahora\n"
+        "/diagnostico — Estado completo del sistema\n\n"
         "📊 Mercados: Over/Under 2.5 | BTTS | 1X2\n"
-        "⚽ Ligas: Premier League, La Liga, Serie A, Bundesliga, Ligue 1"
+        "⚽ Ligas: Premier, La Liga, Serie A, Bundesliga, Ligue 1 + más"
     )
     await update.message.reply_text(msg, parse_mode="HTML")
 
@@ -855,6 +862,308 @@ async def cmd_analizar_hoy(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _run_analysis(update, only_today=True)
 
 
+async def cmd_api(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Muestra el estado actual de la Odds API: requests restantes, última descarga."""
+    import state
+    import pytz
+    from datetime import datetime
+    from config import ODDS_API_KEY_INDEX
+
+    BOGOTA_TZ = pytz.timezone("America/Bogota")
+    remaining = state.odds_api_remaining
+    consumed  = state.odds_api_last_consumed
+    last_ts   = state.odds_api_last_fetch_utc
+
+    if remaining is None:
+        await update.message.reply_text(
+            "📡 <b>Odds API</b>\n\n"
+            "No hay datos de requests todavía.\n"
+            "Se actualizará en el próximo fetch (8 AM COL) o al reiniciar el bot.",
+            parse_mode="HTML",
+        )
+        return
+
+    if remaining <= 50:
+        icon = "🚨"
+        status = f"<b>CRÍTICO — solo {remaining} requests restantes</b>"
+    elif remaining <= 100:
+        icon = "⚠️"
+        status = f"<b>BAJO — {remaining} requests restantes</b>"
+    else:
+        icon = "✅"
+        status = f"<b>{remaining} requests restantes</b>"
+
+    key_label = f"Key #{ODDS_API_KEY_INDEX}" if ODDS_API_KEY_INDEX > 0 else "Key configurada"
+
+    lines = [
+        f"📡 <b>Odds API — Estado</b>\n",
+        f"{icon} {status}",
+        f"🔑 {key_label}",
+    ]
+
+    if consumed is not None:
+        lines.append(f"📉 Consumidos último ciclo: {consumed}")
+
+    if last_ts is not None:
+        last_dt = datetime.utcfromtimestamp(last_ts)
+        last_col = pytz.utc.localize(last_dt).astimezone(BOGOTA_TZ)
+        lines.append(f"🕐 Última descarga: {last_col.strftime('%d/%m %H:%M')} COL")
+
+        # Próxima descarga automática (8 AM siguiente día si ya pasó hoy)
+        now_col = datetime.now(BOGOTA_TZ)
+        next_fetch = now_col.replace(hour=8, minute=0, second=0, microsecond=0)
+        if now_col >= next_fetch:
+            from datetime import timedelta
+            next_fetch += timedelta(days=1)
+        lines.append(f"⏭️ Próxima descarga: {next_fetch.strftime('%d/%m %H:%M')} COL")
+
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+
+async def cmd_buscar(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Busca partidos próximos de un equipo. Uso: /buscar Arsenal"""
+    if not context.args:
+        await update.message.reply_text(
+            "Uso: <b>/buscar nombre_equipo</b>\nEj: /buscar Arsenal",
+            parse_mode="HTML",
+        )
+        return
+
+    import pytz
+    from datetime import datetime, timezone, timedelta
+    from sqlalchemy import or_
+    from database.models import Match, Prediction
+
+    query = " ".join(context.args)
+    BOGOTA_TZ = pytz.timezone("America/Bogota")
+
+    with get_db() as db:
+        now = datetime.now(timezone.utc)
+        matches = (
+            db.query(Match)
+            .filter(
+                Match.status == "scheduled",
+                Match.match_date >= now,
+                Match.match_date <= now + timedelta(days=14),
+                or_(
+                    Match.home_team.ilike(f"%{query}%"),
+                    Match.away_team.ilike(f"%{query}%"),
+                ),
+            )
+            .order_by(Match.match_date)
+            .limit(8)
+            .all()
+        )
+
+        if not matches:
+            await update.message.reply_text(
+                f"🔍 No encontré partidos próximos para <b>{query}</b> en los próximos 14 días.",
+                parse_mode="HTML",
+            )
+            return
+
+        lines = [f"🔍 <b>Partidos de '{query}'</b>\n"]
+
+        for m in matches:
+            mdate = m.match_date
+            if mdate.tzinfo:
+                mdate_col = mdate.astimezone(BOGOTA_TZ)
+            else:
+                mdate_col = pytz.utc.localize(mdate).astimezone(BOGOTA_TZ)
+
+            date_str = mdate_col.strftime("%a %d/%m %H:%M")
+
+            # Predicciones guardadas para este partido
+            preds = (
+                db.query(Prediction)
+                .filter(Prediction.match_id == m.id, Prediction.is_value_bet == True)
+                .order_by(Prediction.edge.desc())
+                .all()
+            )
+
+            lines.append(f"⚽ <b>{m.home_team} vs {m.away_team}</b>")
+            lines.append(f"   📅 {date_str} COL — {m.league}")
+
+            if preds:
+                from bot.alerts import MARKET_SHORT
+                for p in preds:
+                    mk = MARKET_SHORT.get(p.market, p.market)
+                    icon = "✅" if p.edge >= 0.08 else "🟡"
+                    lines.append(
+                        f"   {icon} {mk}: mod={p.model_probability*100:.0f}%"
+                        f" cuota={p.best_odds:.2f} edge=+{p.edge*100:.1f}%"
+                    )
+            else:
+                lines.append("   📊 Sin value bets detectadas aún")
+            lines.append("")
+
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+
+async def cmd_apuestas(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Muestra el historial de apuestas registradas (últimas 10)."""
+    import pytz
+    from database.models import UserBet, Match, Prediction
+
+    BOGOTA_TZ = pytz.timezone("America/Bogota")
+
+    with get_db() as db:
+        bets = (
+            db.query(UserBet)
+            .order_by(UserBet.created_at.desc())
+            .limit(15)
+            .all()
+        )
+
+        if not bets:
+            await update.message.reply_text(
+                "📋 No tienes apuestas registradas aún.\nUsa /registrar para añadir una.",
+                parse_mode="HTML",
+            )
+            return
+
+        pending = [b for b in bets if b.result == "pending"]
+        closed  = [b for b in bets if b.result != "pending"]
+
+        lines = ["📋 <b>Mis Apuestas</b>\n"]
+
+        if pending:
+            lines.append("<b>⏳ Pendientes:</b>")
+            for b in pending:
+                match = db.query(Match).filter(Match.id == b.match_id).first()
+                pred  = db.query(Prediction).filter(Prediction.id == b.prediction_id).first()
+                match_str = f"{match.home_team} vs {match.away_team}" if match else "Partido desconocido"
+                market_str = pred.market if pred else "—"
+                lines.append(
+                    f"  • {match_str}\n"
+                    f"    {market_str} @ {b.odds_taken:.2f} — ${b.stake_amount:,.0f} COP ({b.bookmaker})"
+                )
+            lines.append("")
+
+        if closed:
+            total_pl = sum(b.profit_loss or 0 for b in closed)
+            wins   = sum(1 for b in closed if b.result == "win")
+            losses = sum(1 for b in closed if b.result == "loss")
+            pl_icon = "🟢" if total_pl >= 0 else "🔴"
+
+            lines.append(f"<b>📊 Últimas {len(closed)} cerradas:</b>")
+            for b in closed[:8]:
+                match = db.query(Match).filter(Match.id == b.match_id).first()
+                match_str = f"{match.home_team} vs {match.away_team}" if match else "Partido desconocido"
+                if b.result == "win":
+                    res_str = f"✅ WIN +${b.profit_loss:,.0f}"
+                elif b.result == "loss":
+                    res_str = f"❌ LOSS -${b.stake_amount:,.0f}"
+                else:
+                    res_str = "↩️ VOID"
+                lines.append(f"  • {match_str} — {res_str}")
+
+            lines += [
+                "",
+                f"{pl_icon} <b>Balance: ${total_pl:+,.0f} COP</b> "
+                f"({wins}W / {losses}L)",
+            ]
+
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+
+async def cmd_proximos(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Lista todos los partidos en agenda los próximos 7 días con su estado de cuotas."""
+    import pytz
+    from datetime import datetime, timezone, timedelta
+    from database.models import Match, Odds, Prediction
+
+    BOGOTA_TZ = pytz.timezone("America/Bogota")
+    DIAS_ES = {0: "Lun", 1: "Mar", 2: "Mié", 3: "Jue",
+               4: "Vie", 5: "Sáb", 6: "Dom"}
+
+    with get_db() as db:
+        now = datetime.now(timezone.utc)
+        matches = (
+            db.query(Match)
+            .filter(
+                Match.status == "scheduled",
+                Match.match_date >= now,
+                Match.match_date <= now + timedelta(days=7),
+            )
+            .order_by(Match.match_date)
+            .all()
+        )
+
+        if not matches:
+            await update.message.reply_text(
+                "📭 No hay partidos en agenda para los próximos 7 días.\n"
+                "Usa /diagnostico para más detalles.",
+                parse_mode="HTML",
+            )
+            return
+
+        lines = [f"📅 <b>Próximos 7 días — {len(matches)} partidos</b>\n"]
+        current_date = None
+
+        for m in matches:
+            mdate = m.match_date
+            if mdate.tzinfo:
+                mdate_col = mdate.astimezone(BOGOTA_TZ)
+            else:
+                mdate_col = pytz.utc.localize(mdate).astimezone(BOGOTA_TZ)
+
+            date_key = mdate_col.strftime("%Y-%m-%d")
+            if date_key != current_date:
+                label = f"{DIAS_ES[mdate_col.weekday()]} {mdate_col.strftime('%d/%m')}"
+                lines.append(f"\n━ <b>{label}</b>")
+                current_date = date_key
+
+            has_odds = db.query(Odds).filter(Odds.match_id == m.id).first() is not None
+            vb = (
+                db.query(Prediction)
+                .filter(Prediction.match_id == m.id, Prediction.is_value_bet == True)
+                .order_by(Prediction.edge.desc())
+                .first()
+            )
+
+            odds_icon = "📊" if has_odds else "❌"
+            vb_str = f" 🎯+{vb.edge*100:.0f}%" if vb else ""
+            lines.append(
+                f"  {odds_icon} {mdate_col.strftime('%H:%M')} "
+                f"{m.home_team} vs {m.away_team}{vb_str}"
+            )
+
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+
+async def cmd_forzar(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Fuerza la ejecución de predicciones y envío de alertas ahora mismo."""
+    import asyncio
+    from scheduler.jobs import run_predictions, send_daily_alerts_job
+
+    await update.message.reply_text(
+        "⚙️ <b>Forzando ejecución...</b>\n\n"
+        "1️⃣ Recalculando predicciones (Dixon-Coles)...",
+        parse_mode="HTML",
+    )
+
+    try:
+        await asyncio.wait_for(
+            asyncio.to_thread(run_predictions),
+            timeout=180.0,
+        )
+    except asyncio.TimeoutError:
+        await update.message.reply_text("⏱️ Timeout al calcular predicciones (>3 min).", parse_mode="HTML")
+        return
+    except Exception as e:
+        await update.message.reply_text(f"❌ Error en predicciones: <code>{e}</code>", parse_mode="HTML")
+        return
+
+    await update.message.reply_text("2️⃣ Enviando alertas...", parse_mode="HTML")
+
+    try:
+        await asyncio.to_thread(send_daily_alerts_job)
+        await update.message.reply_text("✅ <b>Listo.</b> Alertas enviadas arriba ↑", parse_mode="HTML")
+    except Exception as e:
+        await update.message.reply_text(f"❌ Error enviando alertas: <code>{e}</code>", parse_mode="HTML")
+
+
 def build_application() -> Application:
     """Construye y configura la aplicación de Telegram."""
     app = Application.builder().token(TELEGRAM_TOKEN).build()
@@ -867,6 +1176,11 @@ def build_application() -> Application:
     app.add_handler(CommandHandler("stats", cmd_stats))
     app.add_handler(CommandHandler("roi", cmd_roi))
     app.add_handler(CommandHandler("diagnostico", cmd_diagnostico))
+    app.add_handler(CommandHandler("api", cmd_api))
+    app.add_handler(CommandHandler("buscar", cmd_buscar))
+    app.add_handler(CommandHandler("apuestas", cmd_apuestas))
+    app.add_handler(CommandHandler("proximos", cmd_proximos))
+    app.add_handler(CommandHandler("forzar", cmd_forzar))
 
     # Conversación: registrar apuesta
     registrar_conv = ConversationHandler(
