@@ -97,6 +97,33 @@ def send_message_sync(text: str, parse_mode: str = "HTML") -> int | None:
     return asyncio.run(send_telegram_message(text, parse_mode))
 
 
+def format_odds_api_footer() -> str:
+    """Genera línea de estado de la Odds API para adjuntar al final de las alertas."""
+    import state
+    remaining = state.odds_api_remaining
+    consumed = state.odds_api_last_consumed
+
+    if remaining is None:
+        return ""
+
+    consumed_str = f"consumidos en este ciclo: {consumed}" if consumed is not None else ""
+
+    if remaining <= 50:
+        status = f"🚨 <b>ATENCIÓN: solo quedan {remaining} requests</b> — cambia la API key pronto"
+    elif remaining <= 150:
+        status = f"⚠️ <b>Requests bajos: {remaining} restantes</b> — considera cambiar la API key"
+    else:
+        status = f"✅ Requests restantes: <b>{remaining}</b>"
+
+    parts = [f"\n─────────────────────\n📡 <i>Odds API — {status}"]
+    if consumed_str:
+        parts.append(f"  ({consumed_str})</i>")
+    else:
+        parts.append("</i>")
+
+    return "".join(parts)
+
+
 def send_daily_alerts(bankroll: float = DEFAULT_BANKROLL):
     """Job principal: envía alertas de value bets del día."""
     log.info("Enviando alertas diarias de value bets...")
@@ -105,7 +132,7 @@ def send_daily_alerts(bankroll: float = DEFAULT_BANKROLL):
         value_bets = get_todays_value_bets(db)
 
         if not value_bets:
-            msg = format_no_bets_message()
+            msg = format_no_bets_message() + format_odds_api_footer()
             msg_id = send_message_sync(msg)
             log.info("Mensaje 'sin value bets' enviado.")
             return 0
@@ -117,6 +144,10 @@ def send_daily_alerts(bankroll: float = DEFAULT_BANKROLL):
                 continue
 
             text = format_value_bet_alert(match, prediction, bankroll)
+            # Footer solo en el último mensaje
+            is_last = (prediction == value_bets[-1][0])
+            if is_last:
+                text += format_odds_api_footer()
             msg_id = send_message_sync(text)
 
             # Registrar alerta enviada

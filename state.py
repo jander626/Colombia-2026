@@ -13,3 +13,9 @@ import threading
 # Flag global: se activa cuando el bootstrap inicial termina.
 # Handlers lo consultan para informar al usuario si el bot aún está iniciando.
 bootstrap_ready = threading.Event()
+
+# Últimos requests restantes de The Odds API (actualizado tras cada fetch).
+# None = todavía no se ha hecho ninguna llamada en esta sesión.
+odds_api_remaining: int | None = None
+# Cuántos requests se consumieron en el último ciclo de fetch (11 ligas).
+odds_api_last_consumed: int | None = None

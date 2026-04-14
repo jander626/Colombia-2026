@@ -7,12 +7,13 @@ from config import LEAGUES, ODDS_API_KEY, ODDS_API_BASE_URL
 from utils.logger import log
 
 
-def fetch_upcoming_odds(sport_key: str, timeout: int = 10) -> list:
+def fetch_upcoming_odds(sport_key: str, timeout: int = 10) -> tuple[list, int | None]:
     """Obtiene cuotas de partidos próximos desde The Odds API.
+    Retorna (data, requests_remaining).
     timeout: segundos máximos por request (default 10)."""
     if not ODDS_API_KEY:
         log.warning("ODDS_API_KEY no configurada. Saltando fetch de cuotas.")
-        return []
+        return [], None
 
     url = f"{ODDS_API_BASE_URL}/sports/{sport_key}/odds/"
     params = {
@@ -26,12 +27,13 @@ def fetch_upcoming_odds(sport_key: str, timeout: int = 10) -> list:
         response = requests.get(url, params=params, timeout=timeout)
         response.raise_for_status()
         data = response.json()
-        remaining = response.headers.get("x-requests-remaining", "?")
+        remaining_raw = response.headers.get("x-requests-remaining")
+        remaining = int(remaining_raw) if remaining_raw is not None else None
         log.info(f"Odds API: {len(data)} partidos para {sport_key} | Requests restantes: {remaining}")
-        return data
+        return data, remaining
     except requests.exceptions.Timeout:
         log.warning(f"Odds API: timeout ({timeout}s) para {sport_key}. Continuando con otras ligas.")
-        return []
+        return [], None
     except requests.exceptions.HTTPError:
         code = response.status_code
         if code == 401:
@@ -42,10 +44,10 @@ def fetch_upcoming_odds(sport_key: str, timeout: int = 10) -> list:
             log.warning(f"Odds API: servicio no disponible (503) para {sport_key}. Continuando.")
         else:
             log.warning(f"Odds API: HTTP {code} para {sport_key}. Continuando.")
-        return []
+        return [], None
     except Exception as e:
         log.warning(f"Odds API: error en {sport_key}: {e}. Continuando.")
-        return []
+        return [], None
 
 
 def save_odds_to_db(odds_data: list, league_name: str):
@@ -133,17 +135,22 @@ def fetch_and_save_all_odds() -> dict:
     """
     Descarga cuotas de todas las ligas configuradas.
     Siempre completa todas las ligas aunque alguna falle.
-    Retorna dict con resultados por liga: {"ok": [...], "failed": [...], "total": int}
+    Retorna dict con: ok, failed, total, remaining, consumed
     """
+    import state
     ok_leagues = []
     failed_leagues = []
     total = 0
+    remaining_before = state.odds_api_remaining  # valor previo al fetch
+    last_remaining = None
 
     for league_name, league_info in LEAGUES.items():
         sport_key = league_info["odds_api_key"]
         log.info(f"Descargando cuotas: {league_name} ({sport_key})")
         try:
-            data = fetch_upcoming_odds(sport_key, timeout=10)
+            data, remaining = fetch_upcoming_odds(sport_key, timeout=10)
+            if remaining is not None:
+                last_remaining = remaining
             saved = save_odds_to_db(data, league_name)
             log.info(f"  -> {saved} partidos guardados ({league_name})")
             total += saved
@@ -152,8 +159,18 @@ def fetch_and_save_all_odds() -> dict:
             log.warning(f"  -> FALLO {league_name}: {e}. Continuando con otras ligas.")
             failed_leagues.append(league_name)
 
-    log.info(f"Fetch completado: {total} partidos | OK: {len(ok_leagues)} ligas | Fallos: {len(failed_leagues)} ligas")
-    return {"ok": ok_leagues, "failed": failed_leagues, "total": total}
+    # Actualizar estado global
+    consumed = None
+    if last_remaining is not None:
+        state.odds_api_remaining = last_remaining
+        if remaining_before is not None:
+            consumed = remaining_before - last_remaining
+        state.odds_api_last_consumed = consumed
+
+    log.info(f"Fetch completado: {total} partidos | OK: {len(ok_leagues)} ligas | "
+             f"Fallos: {len(failed_leagues)} ligas | Restantes: {last_remaining} | Consumidos: {consumed}")
+    return {"ok": ok_leagues, "failed": failed_leagues, "total": total,
+            "remaining": last_remaining, "consumed": consumed}
 
 
 def get_best_odds_by_market(db, match_id: int) -> dict:
