@@ -174,23 +174,29 @@ def run_predictions():
                     bankroll=DEFAULT_BANKROLL,
                 )
 
+                # Convertir np.float64 → float nativo (PostgreSQL no acepta tipos NumPy)
+                model_prob = float(vb["model_probability"])
+                best_odds  = float(vb["best_odds"])
+                edge       = float(vb["edge"])
+                stake_pct  = float(kelly_info["stake_pct"])
+
                 if existing:
-                    existing.model_probability = vb["model_probability"]
-                    existing.best_odds = vb["best_odds"]
+                    existing.model_probability = model_prob
+                    existing.best_odds = best_odds
                     existing.bookmaker = vb["bookmaker"]
-                    existing.edge = vb["edge"]
+                    existing.edge = edge
                     existing.is_value_bet = True
-                    existing.suggested_stake = kelly_info["stake_pct"]
+                    existing.suggested_stake = stake_pct
                 else:
                     pred_obj = Prediction(
                         match_id=match_id,
                         market=market,
-                        model_probability=vb["model_probability"],
-                        best_odds=vb["best_odds"],
+                        model_probability=model_prob,
+                        best_odds=best_odds,
                         bookmaker=vb["bookmaker"],
-                        edge=vb["edge"],
+                        edge=edge,
                         is_value_bet=True,
-                        suggested_stake=kelly_info["stake_pct"],
+                        suggested_stake=stake_pct,
                     )
                     db.add(pred_obj)
                     saved += 1

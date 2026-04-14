@@ -787,11 +787,16 @@ def _save_analizar_alerts(vb_data: list):
                     PredModel.match_id == item["match_id"],
                     PredModel.market  == item["market"],
                 ).first()
+                # Convertir np.float64 → float nativo (PostgreSQL no acepta tipos NumPy)
+                model_prob = float(item["model_prob"])
+                best_odds  = float(item["best_odds"])
+                edge       = float(item["edge"])
+
                 if existing:
-                    existing.model_probability = item["model_prob"]
-                    existing.best_odds         = item["best_odds"]
+                    existing.model_probability = model_prob
+                    existing.best_odds         = best_odds
                     existing.bookmaker         = item["bookmaker"]
-                    existing.edge              = item["edge"]
+                    existing.edge              = edge
                     existing.is_value_bet      = True
                     db.flush()
                     pred_id = existing.id
@@ -799,10 +804,10 @@ def _save_analizar_alerts(vb_data: list):
                     new_pred = PredModel(
                         match_id          = item["match_id"],
                         market            = item["market"],
-                        model_probability = item["model_prob"],
-                        best_odds         = item["best_odds"],
+                        model_probability = model_prob,
+                        best_odds         = best_odds,
                         bookmaker         = item["bookmaker"],
-                        edge              = item["edge"],
+                        edge              = edge,
                         is_value_bet      = True,
                     )
                     db.add(new_pred)
