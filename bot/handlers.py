@@ -240,26 +240,44 @@ async def cmd_roi(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # --- Conversación: registrar apuesta ---
 
 async def cmd_registrar(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    with get_db() as db:
-        value_bets = get_todays_value_bets(db)
+    import pytz
+    from database.queries import get_upcoming_value_bets
+    BOGOTA_TZ = pytz.timezone("America/Bogota")
+
+    try:
+        with get_db() as db:
+            value_bets = get_upcoming_value_bets(db, days_ahead=3)
+    except Exception as e:
+        await update.message.reply_text(f"❌ Error consultando apuestas: <code>{e}</code>", parse_mode="HTML")
+        return ConversationHandler.END
 
     if not value_bets:
         await update.message.reply_text(
-            "No hay value bets activas hoy para registrar.\n"
-            "Puedes registrar igualmente enviando el ID de predicción si lo tienes."
+            "📭 <b>Sin value bets activas en los próximos 3 días.</b>\n\n"
+            "Usa /analizar para recalcular las predicciones primero.",
+            parse_mode="HTML",
         )
-        context.user_data["bets_list"] = []
-    else:
-        lines = ["<b>Value bets activas (selecciona el número):</b>\n"]
-        bets_list = []
-        for i, (pred, match) in enumerate(value_bets, 1):
-            market = MARKET_NAMES.get(pred.market, pred.market)
-            lines.append(f"{i}. {match.home_team} vs {match.away_team} — {market} @ {pred.best_odds:.2f}")
-            bets_list.append(pred.id)
-        context.user_data["bets_list"] = bets_list
-        await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+        return ConversationHandler.END
 
-    await update.message.reply_text("Ingresa el número de la apuesta (o el ID de predicción directo):")
+    lines = ["<b>Selecciona la apuesta que realizaste:</b>\n"]
+    bets_list = []
+    for i, (pred, match) in enumerate(value_bets, 1):
+        mdate = match.match_date
+        if mdate.tzinfo:
+            mdate_col = mdate.astimezone(BOGOTA_TZ)
+        else:
+            mdate_col = pytz.utc.localize(mdate).astimezone(BOGOTA_TZ)
+        date_str = mdate_col.strftime("%d/%m %H:%M")
+        market = MARKET_NAMES.get(pred.market, pred.market)
+        lines.append(
+            f"<b>{i}.</b> {match.home_team} vs {match.away_team}\n"
+            f"   📅 {date_str} COL · {market} @ {pred.best_odds:.2f} · edge +{pred.edge*100:.1f}%"
+        )
+        bets_list.append(pred.id)
+
+    context.user_data["bets_list"] = bets_list
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+    await update.message.reply_text("Escribe el <b>número</b> de la apuesta:")
     return REGISTRAR_PREDICTION
 
 
