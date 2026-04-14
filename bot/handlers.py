@@ -757,9 +757,11 @@ async def _run_analysis(update: Update, only_today: bool = False):
         await update.message.reply_text(msg, parse_mode="HTML")
         return
 
-    # 4. Consultar ORM objects desde DB (ahora todas las predicciones existen)
-    all_vb_pairs = []
+    # 4. Consultar ORM objects y formatear DENTRO de la sesión (evita DetachedInstanceError)
+    bankroll = get_bankroll(update.effective_user.id)
+    msg = None
     with get_db() as db:
+        all_vb_pairs = []
         for match_id, market in all_vb_raw:
             pred = db.query(PredModel).filter(
                 PredModel.match_id == match_id,
@@ -769,10 +771,18 @@ async def _run_analysis(update: Update, only_today: bool = False):
             if pred and match_obj:
                 all_vb_pairs.append((pred, match_obj))
 
-    # 5. Formatear y enviar en un único mensaje
-    bankroll = get_bankroll(update.effective_user.id)
-    msg = format_bets_consolidated(all_vb_pairs, bankroll, seen_markets=seen_markets_set)
-    msg += format_odds_api_footer()
+        if all_vb_pairs:
+            msg = format_bets_consolidated(all_vb_pairs, bankroll, seen_markets=seen_markets_set)
+            msg += format_odds_api_footer()
+
+    # 5. Enviar mensaje
+    if not msg:
+        await update.message.reply_text(
+            f"📭 <b>Sin value bets</b> guardadas en DB para {('hoy' if only_today else 'los próximos 3 días')}.\n"
+            "Intenta /forzar para recalcular predicciones.",
+            parse_mode="HTML",
+        )
+        return
 
     MAX_LEN = 3800
     if len(msg) <= MAX_LEN:
