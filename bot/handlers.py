@@ -1220,6 +1220,8 @@ def build_application() -> Application:
             REGISTRAR_BOOKMAKER: [MessageHandler(filters.TEXT & ~filters.COMMAND, registrar_bookmaker)],
         },
         fallbacks=[CommandHandler("cancel", cancel)],
+        allow_reentry=True,
+        conversation_timeout=300,
     )
     app.add_handler(registrar_conv)
 
@@ -1231,6 +1233,8 @@ def build_application() -> Application:
             RESULTADO_VALOR: [MessageHandler(filters.TEXT & ~filters.COMMAND, resultado_valor)],
         },
         fallbacks=[CommandHandler("cancel", cancel)],
+        allow_reentry=True,
+        conversation_timeout=300,
     )
     app.add_handler(resultado_conv)
 
@@ -1241,6 +1245,8 @@ def build_application() -> Application:
             BANKROLL_VALOR: [MessageHandler(filters.TEXT & ~filters.COMMAND, bankroll_valor)],
         },
         fallbacks=[CommandHandler("cancel", cancel)],
+        allow_reentry=True,
+        conversation_timeout=300,
     )
     app.add_handler(bankroll_conv)
 
