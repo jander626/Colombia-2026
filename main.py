@@ -53,6 +53,20 @@ def _bootstrap_data():
         from scheduler.jobs import run_predictions
         run_predictions()
 
+        # Si el bot arrancó tarde y los jobs de la mañana ya pasaron, enviar alertas ahora
+        import pytz
+        from datetime import datetime as _dt
+        _BOGOTA_TZ = pytz.timezone("America/Bogota")
+        _now_col = _dt.now(_BOGOTA_TZ)
+        if 8 <= _now_col.hour < 14:
+            log.info(f"[STARTUP] Ventana matutina activa ({_now_col.strftime('%H:%M')} COL) — enviando alertas del día...")
+            from scheduler.jobs import send_daily_alerts_job
+            send_daily_alerts_job()
+        elif 14 <= _now_col.hour < 23:
+            log.info(f"[STARTUP] Ventana vespertina activa ({_now_col.strftime('%H:%M')} COL) — enviando alertas del día...")
+            from scheduler.jobs import send_daily_alerts_job
+            send_daily_alerts_job()
+
         log.info("[STARTUP] Bootstrap completado. Bot listo.")
         _bootstrap_ready.set()   # señalizar que el bot está listo
 

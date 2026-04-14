@@ -244,29 +244,32 @@ def build_scheduler() -> BackgroundScheduler:
     """Construye el scheduler con todos los jobs programados."""
     scheduler = BackgroundScheduler(timezone=BOGOTA_TZ)
 
+    # misfire_grace_time: si el job arrancó tarde (deploy), ejecutarlo igual dentro de esta ventana
+    GRACE = 3600  # 1 hora de gracia
+
     # 8:00 AM — Descargar cuotas
-    scheduler.add_job(fetch_and_save_odds, CronTrigger(hour=8, minute=0, timezone=BOGOTA_TZ), id="fetch_odds_am")
+    scheduler.add_job(fetch_and_save_odds, CronTrigger(hour=8, minute=0, timezone=BOGOTA_TZ), id="fetch_odds_am", misfire_grace_time=GRACE)
 
     # 8:30 AM — Ejecutar modelo predictivo
-    scheduler.add_job(run_predictions, CronTrigger(hour=8, minute=30, timezone=BOGOTA_TZ), id="run_predictions_am")
+    scheduler.add_job(run_predictions, CronTrigger(hour=8, minute=30, timezone=BOGOTA_TZ), id="run_predictions_am", misfire_grace_time=GRACE)
 
     # 9:00 AM — Enviar alertas
-    scheduler.add_job(send_daily_alerts_job, CronTrigger(hour=9, minute=0, timezone=BOGOTA_TZ), id="send_alerts_am")
+    scheduler.add_job(send_daily_alerts_job, CronTrigger(hour=9, minute=0, timezone=BOGOTA_TZ), id="send_alerts_am", misfire_grace_time=GRACE)
 
     # 2:00 PM — Segunda revisión de cuotas
-    scheduler.add_job(fetch_and_save_odds, CronTrigger(hour=14, minute=0, timezone=BOGOTA_TZ), id="fetch_odds_pm")
+    scheduler.add_job(fetch_and_save_odds, CronTrigger(hour=14, minute=0, timezone=BOGOTA_TZ), id="fetch_odds_pm", misfire_grace_time=GRACE)
 
     # 2:30 PM — Recalcular y alertar cambios
-    scheduler.add_job(run_predictions_and_alert_changes, CronTrigger(hour=14, minute=30, timezone=BOGOTA_TZ), id="predictions_pm")
+    scheduler.add_job(run_predictions_and_alert_changes, CronTrigger(hour=14, minute=30, timezone=BOGOTA_TZ), id="predictions_pm", misfire_grace_time=GRACE)
 
     # 11:00 PM — Actualizar resultados y P/L
-    scheduler.add_job(update_results_and_pnl, CronTrigger(hour=23, minute=0, timezone=BOGOTA_TZ), id="update_results")
+    scheduler.add_job(update_results_and_pnl, CronTrigger(hour=23, minute=0, timezone=BOGOTA_TZ), id="update_results", misfire_grace_time=GRACE)
 
     # Lunes 7:00 AM — Re-entrenar modelo
-    scheduler.add_job(retrain_model, CronTrigger(day_of_week="mon", hour=7, minute=0, timezone=BOGOTA_TZ), id="retrain_model")
+    scheduler.add_job(retrain_model, CronTrigger(day_of_week="mon", hour=7, minute=0, timezone=BOGOTA_TZ), id="retrain_model", misfire_grace_time=GRACE)
 
     # Lunes 7:30 AM — Resumen semanal
-    scheduler.add_job(send_weekly_report_job, CronTrigger(day_of_week="mon", hour=7, minute=30, timezone=BOGOTA_TZ), id="weekly_report")
+    scheduler.add_job(send_weekly_report_job, CronTrigger(day_of_week="mon", hour=7, minute=30, timezone=BOGOTA_TZ), id="weekly_report", misfire_grace_time=GRACE)
 
     log.info("Scheduler configurado con 8 jobs.")
     return scheduler
