@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 from sqlalchemy.orm import Session
-from database.models import Match, Odds, Prediction, Alert, UserBet, Team
+from database.models import Match, Odds, Prediction, Alert, UserBet, Team, AppConfig
 
 
 def get_upcoming_matches(db: Session, days_ahead: int = 3):
@@ -31,6 +31,33 @@ def get_todays_value_bets(db: Session):
         .order_by(Prediction.edge.desc())
         .all()
     )
+
+
+def get_upcoming_value_bets(db: Session, days_ahead: int = 3):
+    """Value bets detectadas para los próximos N días (mismo rango que /analizar)."""
+    now = datetime.now(timezone.utc)
+    cutoff = now + timedelta(days=days_ahead)
+    return (
+        db.query(Prediction, Match)
+        .join(Match, Prediction.match_id == Match.id)
+        .filter(
+            Prediction.is_value_bet == True,
+            Match.match_date >= now,
+            Match.match_date <= cutoff,
+        )
+        .order_by(Match.match_date, Prediction.edge.desc())
+        .all()
+    )
+
+
+def alert_already_sent_for_market(db: Session, match_id: int, market: str) -> bool:
+    """Verifica si ya se envió alerta para este partido+mercado (robusto ante redeploys)."""
+    return (
+        db.query(Alert)
+        .join(Prediction, Alert.prediction_id == Prediction.id)
+        .filter(Prediction.match_id == match_id, Prediction.market == market)
+        .first()
+    ) is not None
 
 
 def get_match_by_teams_and_date(db: Session, home: str, away: str, date: datetime):
@@ -145,6 +172,22 @@ def get_historical_matches(db: Session, league: str = None, limit: int = 5000):
     if league:
         q = q.filter(Match.league == league)
     return q.order_by(Match.match_date.desc()).limit(limit).all()
+
+
+def get_app_config(db: Session, key: str) -> str | None:
+    """Lee un valor de configuración persistente."""
+    row = db.query(AppConfig).filter(AppConfig.key == key).first()
+    return row.value if row else None
+
+
+def set_app_config(db: Session, key: str, value: str):
+    """Escribe un valor de configuración persistente (upsert)."""
+    row = db.query(AppConfig).filter(AppConfig.key == key).first()
+    if row:
+        row.value = value
+        row.updated_at = datetime.now(timezone.utc)
+    else:
+        db.add(AppConfig(key=key, value=value))
 
 
 def alert_already_sent(db: Session, prediction_id: int) -> bool:

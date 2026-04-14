@@ -11,10 +11,15 @@ BOGOTA_TZ = pytz.timezone(TIMEZONE)
 def fetch_and_save_odds():
     """Job: descarga cuotas de todas las ligas."""
     try:
+        import time
         from data.odds_api import fetch_and_save_all_odds
+        from database.db import get_db
+        from database.queries import set_app_config
         result = fetch_and_save_all_odds()
         log.info(f"[JOB] fetch_and_save_odds: {result['total']} partidos | "
                  f"OK: {result['ok']} | Fallos: {result['failed']}")
+        with get_db() as db:
+            set_app_config(db, "last_odds_fetch_ts", str(time.time()))
     except Exception as e:
         log.error(f"[JOB] fetch_and_save_odds falló: {e}")
 

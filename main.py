@@ -46,18 +46,26 @@ def _bootstrap_data():
             log.info("[STARTUP] DB con datos suficientes, saltando descarga histórica.")
 
         # Smart skip: si ya se descargaron cuotas en las últimas 20 horas, no volver a llamar a la API.
-        # Esto evita consumir requests en cada redeploy durante el mismo día.
+        # El timestamp se persiste en DB para sobrevivir a redeploys del mismo día.
         import time as _time
-        import state as _state
+        from database.queries import get_app_config, set_app_config
         _TWENTY_HOURS = 20 * 3600
-        _last_fetch = _state.odds_api_last_fetch_utc
-        if _last_fetch and (_time.time() - _last_fetch) < _TWENTY_HOURS:
-            _hours_ago = (_time.time() - _last_fetch) / 3600
-            log.info(f"[STARTUP] Cuotas recientes (hace {_hours_ago:.1f}h) — saltando fetch para ahorrar requests.")
-        else:
+        _skip_fetch = False
+        with get_db() as _db:
+            _last_ts = get_app_config(_db, "last_odds_fetch_ts")
+            if _last_ts:
+                _elapsed = _time.time() - float(_last_ts)
+                if _elapsed < _TWENTY_HOURS:
+                    _hours_ago = _elapsed / 3600
+                    log.info(f"[STARTUP] Cuotas recientes (hace {_hours_ago:.1f}h) — saltando fetch para ahorrar requests.")
+                    _skip_fetch = True
+
+        if not _skip_fetch:
             log.info("[STARTUP] Descargando cuotas actuales...")
             from data.odds_api import fetch_and_save_all_odds
             fetch_and_save_all_odds()
+            with get_db() as _db:
+                set_app_config(_db, "last_odds_fetch_ts", str(_time.time()))
 
         log.info("[STARTUP] Corriendo predicciones iniciales...")
         from scheduler.jobs import run_predictions

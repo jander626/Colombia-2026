@@ -5,7 +5,7 @@ from telegram import Bot
 from telegram.error import TelegramError
 from database.db import get_db
 from database.models import Alert, Prediction, Match
-from database.queries import get_todays_value_bets, alert_already_sent
+from database.queries import get_todays_value_bets, get_upcoming_value_bets, alert_already_sent, alert_already_sent_for_market
 from models.kelly import KellyCriterion
 from config import TELEGRAM_TOKEN, TELEGRAM_CHAT_ID, DEFAULT_BANKROLL, KELLY_FRACTION, MAX_STAKE_PCT
 from utils.logger import log
@@ -140,28 +140,34 @@ def format_odds_api_footer() -> str:
 
 
 def send_daily_alerts(bankroll: float = DEFAULT_BANKROLL):
-    """Job principal: envía alertas de value bets del día."""
-    log.info("Enviando alertas diarias de value bets...")
+    """Job principal: envía alertas de value bets de los próximos 3 días.
+    Usa deduplicación por (match_id, market) para sobrevivir a redeploys."""
+    log.info("Enviando alertas diarias de value bets (próximos 3 días)...")
 
     with get_db() as db:
-        value_bets = get_todays_value_bets(db)
+        value_bets = get_upcoming_value_bets(db, days_ahead=3)
 
-        if not value_bets:
-            msg = format_no_bets_message() + format_odds_api_footer()
-            msg_id = send_message_sync(msg)
-            log.info("Mensaje 'sin value bets' enviado.")
+        # Filtrar los ya notificados por match+market (robusto ante redeploys)
+        pending = [
+            (pred, match) for pred, match in value_bets
+            if not alert_already_sent_for_market(db, match.id, pred.market)
+        ]
+
+        if not pending:
+            already = len(value_bets) - len(pending)
+            if value_bets:
+                log.info(f"Todas las {len(value_bets)} value bets ya fueron notificadas anteriormente.")
+            else:
+                msg = format_no_bets_message() + format_odds_api_footer()
+                send_message_sync(msg)
+                log.info("Mensaje 'sin value bets' enviado.")
             return 0
 
         sent = 0
-        for prediction, match in value_bets:
-            if alert_already_sent(db, prediction.id):
-                log.debug(f"Alerta ya enviada para predicción {prediction.id}, saltando.")
-                continue
-
+        for i, (prediction, match) in enumerate(pending):
             text = format_value_bet_alert(match, prediction, bankroll)
             # Footer solo en el último mensaje
-            is_last = (prediction == value_bets[-1][0])
-            if is_last:
+            if i == len(pending) - 1:
                 text += format_odds_api_footer()
             msg_id = send_message_sync(text)
 
@@ -175,7 +181,7 @@ def send_daily_alerts(bankroll: float = DEFAULT_BANKROLL):
             db.add(alert)
             sent += 1
 
-        log.info(f"Alertas enviadas: {sent}")
+        log.info(f"Alertas enviadas: {sent} nuevas (de {len(value_bets)} value bets totales)")
         return sent
 
 

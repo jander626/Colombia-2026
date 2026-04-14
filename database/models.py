@@ -72,6 +72,15 @@ class Alert(Base):
     telegram_message_id = Column(Integer)
 
 
+class AppConfig(Base):
+    """Tabla clave-valor para configuración persistente del bot."""
+    __tablename__ = "app_config"
+
+    key = Column(Text, primary_key=True)
+    value = Column(Text, nullable=False)
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
 class UserBet(Base):
     __tablename__ = "user_bets"
 
