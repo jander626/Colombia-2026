@@ -273,24 +273,189 @@ def _parse_ranking(text: str) -> list[dict]:
 
 
 # ──────────────────────────────────────────────
+# Parser 3: tabla concatenada (sin separadores de columna)
+# Formato: {DD/MM}{home} vs {away}{mercado}{cuota}{prob%}{+edge%}{contexto}{★+}
+# ──────────────────────────────────────────────
+
+def _extract_market_and_away(partido_mercado: str) -> tuple[str, str]:
+    """
+    Extrae mercado y equipo visitante del bloque '{away}{mercado}' concatenado.
+
+    Ejemplos:
+      "PortoVisitante Porto"   → ('away_win', 'Porto')
+      "FreiburgFreiburg visitante" → ('away_win', 'Freiburg')
+      "BragaBraga visitante"   → ('away_win', 'Braga')
+      "ToulouseUnder 2.5"      → ('under_2.5', 'Toulouse')
+    """
+    pm = partido_mercado.strip()
+
+    # Mercados de goles: lo que precede al keyword es el away team
+    for pattern, market in [
+        (r"Under\s*2[.,]5", "under_2.5"),
+        (r"Over\s*2[.,]5",  "over_2.5"),
+        (r"BTTS\s*S[ií]",   "btts_yes"),
+        (r"BTTS\s*No",      "btts_no"),
+        (r"Empate",         "draw"),
+    ]:
+        m = re.search(pattern, pm, re.I)
+        if m:
+            away = pm[:m.start()].strip()
+            return market, away
+
+    # Visitante (away_win)
+    vis_m = re.search(r"[Vv]isitante", pm)
+    if vis_m:
+        before = pm[:vis_m.start()].strip()
+        after_vis = pm[vis_m.end():].strip()
+        if before:
+            # Deduplicar si el nombre aparece dos veces: "BragaBraga" → "Braga"
+            bl = len(before)
+            half = bl // 2
+            if half > 0 and bl % 2 == 0 and before[:half] == before[half:]:
+                before = before[:half]
+            return "away_win", before
+        elif after_vis:
+            # Formato "Visitante Porto"
+            return "away_win", after_vis.split()[0]
+        return "away_win", ""
+
+    # Local (home_win)
+    loc_m = re.search(r"[Ll]ocal", pm)
+    if loc_m:
+        before = pm[:loc_m.start()].strip()
+        return "home_win", before
+
+    # Fallback
+    return pm, pm
+
+
+def _parse_table_concat(text: str) -> list[dict]:
+    """
+    Parser para el formato de tabla Claude sin separadores de columna:
+      '{DD/MM}{home} vs {away}{mercado}{cuota}{prob%}{+edge%}{contexto}{★+}'
+
+    Aparece cuando el usuario copia una tabla markdown de Claude.ai y la pega
+    en Telegram: los separadores '|' desaparecen y todo queda concatenado.
+
+    Se distingue del formato compacto porque:
+      - La fecha va al INICIO (no entre paréntesis después de los equipos)
+      - El edge lleva signo explícito (+/-)
+      - No hay nivel STAKE al final
+    """
+    bets = []
+
+    # Requiere al menos un edge con signo explícito
+    if not re.search(r"[+\-]\d+[\.,]?\d*%", text):
+        return []
+
+    # Localizar posiciones de fecha "DD/MM" como inicio de cada fila
+    row_starts = [m.start() for m in re.finditer(r"\d{1,2}/\d{2}", text)]
+    if not row_starts:
+        return []
+    row_starts.append(len(text))
+
+    for i in range(len(row_starts) - 1):
+        row = text[row_starts[i]:row_starts[i + 1]].strip()
+        if not row:
+            continue
+
+        # Fecha al inicio
+        date_m = re.match(r"(\d{1,2}/\d{2})", row)
+        if not date_m:
+            continue
+        fecha_str = date_m.group(1)
+        after_date = row[date_m.end():]
+
+        # Buscar estrellas (usar la última ocurrencia = rating final)
+        stars_matches = list(re.finditer(r"(★+)", after_date))
+        if not stars_matches:
+            continue
+        last_stars = stars_matches[-1]
+        stars = len(last_stars.group(1))
+        if stars < 4:
+            continue
+
+        # Separar home de lo demás
+        vs_m = re.search(r"\s+vs\s+", after_date, re.I)
+        if not vs_m:
+            continue
+        home = after_date[:vs_m.start()].strip()
+        after_vs = after_date[vs_m.end():]
+
+        # Cuota: primer número con decimales (X.XX)
+        cuota_m = re.search(r"(\d+\.\d{1,2})", after_vs)
+        if not cuota_m:
+            continue
+        cuota = float(cuota_m.group(1))
+        partido_mercado = after_vs[:cuota_m.start()]
+        after_cuota = after_vs[cuota_m.end():]
+
+        # prob% y edge% (edge tiene signo +/-)
+        pe_m = re.match(r"(\d+(?:\.\d+)?)%([+\-]\d+[\.,]?\d*)%", after_cuota)
+        if pe_m:
+            prob = float(pe_m.group(1)) / 100
+            edge_raw = pe_m.group(2).replace(",", ".").lstrip("+")
+            edge = float(edge_raw) / 100
+            after_pe = after_cuota[pe_m.end():]
+        else:
+            # Intentar sin prob (solo edge con signo)
+            e_m = re.match(r"([+\-]\d+[\.,]?\d*)%", after_cuota)
+            if not e_m:
+                continue
+            prob = None
+            edge_raw = e_m.group(1).replace(",", ".").lstrip("+")
+            edge = float(edge_raw) / 100
+            after_pe = after_cuota[e_m.end():]
+
+        # Contexto: entre edge% y las estrellas
+        stars_in_after = re.search(r"★+", after_pe)
+        contexto = after_pe[:stars_in_after.start()].strip() if stars_in_after else ""
+
+        # Extraer mercado y away del bloque concatenado
+        market, away = _extract_market_and_away(partido_mercado)
+        if not away:
+            away = partido_mercado.strip()
+
+        bets.append({
+            "fecha_str":      fecha_str,
+            "home_team":      home,
+            "away_team":      away,
+            "market_label":   market,
+            "cuota":          cuota,
+            "prob_modelo":    prob,
+            "edge":           edge,
+            "contexto_clave": contexto[:300],
+            "stars":          stars,
+            "stake_rec":      "",
+        })
+
+    return bets
+
+
+# ──────────────────────────────────────────────
 # Función principal
 # ──────────────────────────────────────────────
 
 def parse_analysis(text: str) -> list[dict]:
     """
     Parsea el output completo del Proyecto Claude.
-    Prueba 3 formatos en orden y devuelve el primero que encuentre resultados.
+    Prueba 4 formatos en orden y devuelve el primero que encuentre resultados.
     Solo retorna apuestas ★★★★+.
     """
-    # 1. Formato compacto (el que usa el Proyecto Claude del usuario)
+    # 1. Formato compacto: "{home} vs {away} (DD/MM){mercado}{cuota}{edge%}{★+}{STAKE}"
     compact_bets = _parse_compact(text)
     if compact_bets:
         return compact_bets
 
-    # 2. Tabla markdown con pipes
+    # 2. Tabla concatenada: "{DD/MM}{home} vs {away}{mercado}{cuota}{prob%}{+edge%}{contexto}{★+}"
+    concat_bets = _parse_table_concat(text)
+    if concat_bets:
+        return concat_bets
+
+    # 3. Tabla markdown con pipes
     table_bets = _parse_table(text)
 
-    # 3. Sección de ranking con ★ headers y "→ stake"
+    # 4. Sección de ranking con ★ headers y "→ stake"
     ranking_bets = _parse_ranking(text)
 
     if not table_bets and not ranking_bets:
