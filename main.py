@@ -71,19 +71,28 @@ def _bootstrap_data():
         from scheduler.jobs import run_predictions
         run_predictions()
 
-        # Si el bot arrancó tarde y los jobs de la mañana ya pasaron, enviar alertas ahora
+        # Bootstrap según la hora actual en Colombia
         import pytz
         from datetime import datetime as _dt
         _BOGOTA_TZ = pytz.timezone("America/Bogota")
         _now_col = _dt.now(_BOGOTA_TZ)
-        if 8 <= _now_col.hour < 14:
-            log.info(f"[STARTUP] Ventana matutina activa ({_now_col.strftime('%H:%M')} COL) — enviando alertas del día...")
+        _hour = _now_col.hour
+        _min  = _now_col.minute
+
+        if _hour == 16 and _min >= 30 or _hour == 16 and _min < 30:
+            # 4:30 PM - 5:00 PM: fetch + predicciones (el bot llegó justo a tiempo)
+            if _min >= 30:
+                log.info(f"[STARTUP] Ventana 4:30 PM ({_now_col.strftime('%H:%M')} COL) — descargando cuotas y calculando predicciones...")
+                from scheduler.jobs import fetch_predict_pm
+                fetch_predict_pm()
+        elif 17 <= _hour < 23 or (_hour == 23 and _min < 59):
+            # 5:00 PM - 11:58 PM: cuotas ya descargadas, solo enviar alertas
+            log.info(f"[STARTUP] Ventana de notificación ({_now_col.strftime('%H:%M')} COL) — enviando alertas del día...")
             from scheduler.jobs import send_daily_alerts_job
             send_daily_alerts_job()
-        elif 14 <= _now_col.hour < 23:
-            log.info(f"[STARTUP] Ventana vespertina activa ({_now_col.strftime('%H:%M')} COL) — enviando alertas del día...")
-            from scheduler.jobs import send_daily_alerts_job
-            send_daily_alerts_job()
+        else:
+            # Fuera de ventana (madrugada o mañana): sin acción, esperar el cron de 4:30 PM
+            log.info(f"[STARTUP] Fuera de ventana de notificación ({_now_col.strftime('%H:%M')} COL) — esperando cron de las 4:30 PM.")
 
         log.info("[STARTUP] Bootstrap completado. Bot listo.")
         _bootstrap_ready.set()   # señalizar que el bot está listo
