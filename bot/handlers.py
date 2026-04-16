@@ -11,6 +11,7 @@ from utils.logger import log
 REGISTRAR_PREDICTION, REGISTRAR_MONTO, REGISTRAR_CUOTA, REGISTRAR_BOOKMAKER = range(4)
 RESULTADO_BET, RESULTADO_VALOR = range(4, 6)
 BANKROLL_VALOR = 6
+GUARDAR_TEXTO, GUARDAR_CONFIRMAR = range(7, 9)
 
 # Bankroll en memoria (persiste por sesión)
 _user_bankroll: dict[int, float] = {}
@@ -1188,6 +1189,152 @@ async def cmd_proximos(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("\n".join(lines), parse_mode="HTML")
 
 
+# ── /guardar — Flujo manual: usuario pega análisis del Proyecto Claude ──
+
+async def cmd_guardar(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Inicia el flujo: espera que el usuario pegue el análisis."""
+    await update.message.reply_text(
+        "📋 <b>Pega el análisis completo</b> que te dio tu Proyecto Claude.\n\n"
+        "Incluye la tabla resumen y/o el ranking final con ★.\n"
+        "Envía /cancel para cancelar.",
+        parse_mode="HTML",
+    )
+    return GUARDAR_TEXTO
+
+
+async def guardar_texto(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Recibe el texto pegado, lo parsea y muestra preview para confirmar."""
+    from bot.parser import parse_analysis, enrich_from_db
+    from database.models import FundamentalBet
+    from datetime import timezone
+
+    text = update.message.text
+
+    # Parsear
+    bets = parse_analysis(text)
+
+    if not bets:
+        await update.message.reply_text(
+            "⚠️ No encontré apuestas ★★★★+ en el texto.\n\n"
+            "Asegúrate de pegar el análisis completo con la tabla resumen y/o el ranking.\n"
+            "Intenta de nuevo o /cancel para salir.",
+            parse_mode="HTML",
+        )
+        return GUARDAR_TEXTO
+
+    # Enriquecer con datos de DB
+    with get_db() as db:
+        bets = enrich_from_db(bets, db)
+
+    # Guardar en contexto para confirmar
+    context.user_data["guardar_bets"] = bets
+
+    # Preview
+    import pytz
+    BOGOTA_TZ = pytz.timezone("America/Bogota")
+    lines = [f"✅ Encontré <b>{len(bets)}</b> apuesta(s) ★★★★+:\n"]
+
+    for b in bets:
+        stars_str = "★" * b["stars"]
+        cuota_str = f"@ {b['cuota']:.2f}" if b.get("cuota") else "@ —"
+        edge_str = f"edge {b['edge']*100:+.1f}%" if b.get("edge") else ""
+        stake_str = f"stake {b['stake_rec']}" if b.get("stake_rec") else ""
+        linked = "🔗" if b.get("match_id") else "❓"
+
+        date_str = ""
+        if b.get("match_date"):
+            mdate = b["match_date"]
+            if mdate.tzinfo:
+                mdate_col = mdate.astimezone(BOGOTA_TZ)
+            else:
+                import pytz as _tz
+                mdate_col = _tz.utc.localize(mdate).astimezone(BOGOTA_TZ)
+            date_str = f" · {mdate_col.strftime('%d/%m %H:%M')}"
+        elif b.get("fecha_str"):
+            date_str = f" · {b['fecha_str']}"
+
+        lines.append(
+            f"{linked} {stars_str} <b>{b['home_team']} vs {b['away_team']}</b>{date_str}\n"
+            f"  {b.get('market_label', b.get('market', '—'))} {cuota_str} {edge_str}\n"
+            f"  {stake_str}"
+        )
+
+    not_linked = sum(1 for b in bets if not b.get("match_id"))
+    if not_linked:
+        lines.append(
+            f"\n❓ <i>{not_linked} apuesta(s) no encontrada(s) en DB "
+            f"(se guardan igual, sin auto-resolver resultado).</i>"
+        )
+
+    lines.append("\n¿Guardar? Responde <b>sí</b> o <b>no</b>")
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+    return GUARDAR_CONFIRMAR
+
+
+async def guardar_confirmar(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Guarda en DB si el usuario confirma."""
+    respuesta = update.message.text.strip().lower()
+
+    if respuesta not in ("sí", "si", "s", "yes", "y"):
+        await update.message.reply_text("❌ Cancelado. Los datos no fueron guardados.")
+        context.user_data.pop("guardar_bets", None)
+        return ConversationHandler.END
+
+    bets = context.user_data.pop("guardar_bets", [])
+    if not bets:
+        await update.message.reply_text("❌ No hay datos para guardar.")
+        return ConversationHandler.END
+
+    from database.models import FundamentalBet
+    from datetime import datetime, timezone, timedelta
+
+    with get_db() as db:
+        # Eliminar análisis previo del día para evitar duplicados
+        today_utc = datetime.now(timezone.utc).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        db.query(FundamentalBet).filter(
+            FundamentalBet.analysis_date >= today_utc
+        ).delete()
+
+        for b in bets:
+            match_date = b.get("match_date")
+            if match_date and match_date.tzinfo:
+                match_date_utc = match_date.astimezone(timezone.utc)
+            elif match_date:
+                import pytz as _tz
+                match_date_utc = _tz.utc.localize(match_date)
+            else:
+                match_date_utc = datetime.now(timezone.utc)
+
+            fb = FundamentalBet(
+                match_id=b.get("match_id"),
+                prediction_id=b.get("prediction_id"),
+                match_date=match_date_utc,
+                home_team=b["home_team"],
+                away_team=b["away_team"],
+                league=b.get("league", ""),
+                market=b.get("market", ""),
+                market_label=b.get("market_label", ""),
+                cuota=float(b["cuota"]) if b.get("cuota") else None,
+                edge=float(b["edge"]) if b.get("edge") else None,
+                prob_modelo=float(b["prob_modelo"]) if b.get("prob_modelo") else None,
+                stars=b["stars"],
+                stake_rec=b.get("stake_rec", ""),
+                contexto_clave=b.get("contexto_clave", ""),
+                resultado="pending",
+            )
+            db.add(fb)
+
+    await update.message.reply_text(
+        f"✅ <b>{len(bets)} apuesta(s) guardadas.</b>\n\n"
+        "Usa /noticias para verlas y /stats_bot para las estadísticas.\n"
+        "Los resultados se resolverán automáticamente cuando terminen los partidos.",
+        parse_mode="HTML",
+    )
+    return ConversationHandler.END
+
+
 async def cmd_noticias(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Muestra el último análisis fundamental guardado."""
     import pytz
@@ -1384,6 +1531,19 @@ def build_application() -> Application:
     app.add_handler(CommandHandler("noticias", cmd_noticias))
     app.add_handler(CommandHandler("analisis", cmd_analisis))
     app.add_handler(CommandHandler("stats_bot", cmd_stats_bot))
+
+    # Conversación: guardar análisis fundamental (pegado manual)
+    guardar_conv = ConversationHandler(
+        entry_points=[CommandHandler("guardar", cmd_guardar)],
+        states={
+            GUARDAR_TEXTO:    [MessageHandler(filters.TEXT & ~filters.COMMAND, guardar_texto)],
+            GUARDAR_CONFIRMAR:[MessageHandler(filters.TEXT & ~filters.COMMAND, guardar_confirmar)],
+        },
+        fallbacks=[CommandHandler("cancel", cancel)],
+        allow_reentry=True,
+        conversation_timeout=600,
+    )
+    app.add_handler(guardar_conv)
 
     # Conversación: registrar apuesta
     registrar_conv = ConversationHandler(
