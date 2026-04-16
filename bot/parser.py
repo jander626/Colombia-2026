@@ -495,13 +495,14 @@ def enrich_from_db(bets: list[dict], db) -> list[dict]:
         market = label_to_market(bet["market_label"], home, away)
 
         # Buscar partido por nombre (ilike para tolerancia de nombres)
+        # Se incluyen partidos finished para poder auto-resolver resultados al guardar
         match = (
             db.query(Match)
             .filter(
                 Match.home_team.ilike(f"%{home}%"),
                 Match.away_team.ilike(f"%{away}%"),
-                Match.status == "scheduled",
             )
+            .order_by(Match.match_date.desc())
             .first()
         )
 
@@ -512,8 +513,8 @@ def enrich_from_db(bets: list[dict], db) -> list[dict]:
                 .filter(
                     Match.home_team.ilike(f"%{away}%"),
                     Match.away_team.ilike(f"%{home}%"),
-                    Match.status == "scheduled",
                 )
+                .order_by(Match.match_date.desc())
                 .first()
             )
 

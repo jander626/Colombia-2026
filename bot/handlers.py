@@ -1285,51 +1285,104 @@ async def guardar_confirmar(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("❌ No hay datos para guardar.")
         return ConversationHandler.END
 
-    from database.models import FundamentalBet
+    from database.models import FundamentalBet, Match
+    from data.results_updater import _resolve_market
     from datetime import datetime, timezone, timedelta
+    import pytz as _tz
+
+    nuevas = 0
+    actualizadas = 0
+    resueltas_ahora = 0
 
     with get_db() as db:
-        # Eliminar análisis previo del día para evitar duplicados
         today_utc = datetime.now(timezone.utc).replace(
             hour=0, minute=0, second=0, microsecond=0
         )
-        db.query(FundamentalBet).filter(
-            FundamentalBet.analysis_date >= today_utc
-        ).delete()
 
         for b in bets:
             match_date = b.get("match_date")
             if match_date and match_date.tzinfo:
                 match_date_utc = match_date.astimezone(timezone.utc)
             elif match_date:
-                import pytz as _tz
                 match_date_utc = _tz.utc.localize(match_date)
             else:
                 match_date_utc = datetime.now(timezone.utc)
 
-            fb = FundamentalBet(
-                match_id=b.get("match_id"),
-                prediction_id=b.get("prediction_id"),
-                match_date=match_date_utc,
-                home_team=b["home_team"],
-                away_team=b["away_team"],
-                league=b.get("league", ""),
-                market=b.get("market", ""),
-                market_label=b.get("market_label", ""),
-                cuota=float(b["cuota"]) if b.get("cuota") else None,
-                edge=float(b["edge"]) if b.get("edge") else None,
-                prob_modelo=float(b["prob_modelo"]) if b.get("prob_modelo") else None,
-                stars=b["stars"],
-                stake_rec=b.get("stake_rec", ""),
-                contexto_clave=b.get("contexto_clave", ""),
-                resultado="pending",
+            # ── Upsert: buscar si ya existe esta apuesta (mismo partido+mercado+día) ──
+            existing = (
+                db.query(FundamentalBet)
+                .filter(
+                    FundamentalBet.home_team == b["home_team"],
+                    FundamentalBet.away_team == b["away_team"],
+                    FundamentalBet.market == b.get("market", ""),
+                    FundamentalBet.analysis_date >= today_utc,
+                )
+                .first()
             )
-            db.add(fb)
+
+            if existing:
+                # Actualizar datos sin tocar el resultado si ya se resolvió
+                existing.stars = b["stars"]
+                existing.cuota = float(b["cuota"]) if b.get("cuota") else existing.cuota
+                existing.edge = float(b["edge"]) if b.get("edge") else existing.edge
+                existing.prob_modelo = float(b["prob_modelo"]) if b.get("prob_modelo") else existing.prob_modelo
+                existing.contexto_clave = b.get("contexto_clave") or existing.contexto_clave
+                existing.stake_rec = b.get("stake_rec") or existing.stake_rec
+                fb = existing
+                actualizadas += 1
+            else:
+                fb = FundamentalBet(
+                    match_id=b.get("match_id"),
+                    prediction_id=b.get("prediction_id"),
+                    match_date=match_date_utc,
+                    home_team=b["home_team"],
+                    away_team=b["away_team"],
+                    league=b.get("league", ""),
+                    market=b.get("market", ""),
+                    market_label=b.get("market_label", ""),
+                    cuota=float(b["cuota"]) if b.get("cuota") else None,
+                    edge=float(b["edge"]) if b.get("edge") else None,
+                    prob_modelo=float(b["prob_modelo"]) if b.get("prob_modelo") else None,
+                    stars=b["stars"],
+                    stake_rec=b.get("stake_rec", ""),
+                    contexto_clave=b.get("contexto_clave", ""),
+                    resultado="pending",
+                )
+                db.add(fb)
+                db.flush()   # para obtener fb.match_id si es nuevo
+                nuevas += 1
+
+            # ── Auto-resolver si el partido ya terminó ──
+            if fb.resultado == "pending" and fb.match_id:
+                match_row = db.query(Match).filter(Match.id == fb.match_id).first()
+                if (
+                    match_row
+                    and match_row.status == "finished"
+                    and match_row.home_goals is not None
+                    and match_row.away_goals is not None
+                ):
+                    won = _resolve_market(fb.market, match_row.home_goals, match_row.away_goals)
+                    if won is not None:
+                        fb.resultado = "win" if won else "loss"
+                        fb.profit_loss = round(fb.cuota - 1, 4) if won else -1.0
+                        resueltas_ahora += 1
+
+    # Construir mensaje de respuesta
+    partes = []
+    if nuevas:
+        partes.append(f"🆕 {nuevas} nueva(s)")
+    if actualizadas:
+        partes.append(f"🔄 {actualizadas} actualizada(s)")
+    resumen = " | ".join(partes) if partes else f"{len(bets)} apuesta(s)"
+
+    extra = ""
+    if resueltas_ahora:
+        extra = f"\n⚡ {resueltas_ahora} resultado(s) resueltos automáticamente (partido ya terminado)."
 
     await update.message.reply_text(
-        f"✅ <b>{len(bets)} apuesta(s) guardadas.</b>\n\n"
+        f"✅ <b>Guardado: {resumen}</b>{extra}\n\n"
         "Usa /noticias para verlas y /stats_bot para las estadísticas.\n"
-        "Los resultados se resolverán automáticamente cuando terminen los partidos.",
+        "Los resultados pendientes se resolverán cuando terminen los partidos.",
         parse_mode="HTML",
     )
     return ConversationHandler.END
