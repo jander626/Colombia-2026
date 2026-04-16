@@ -277,9 +277,13 @@ async def cmd_registrar(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
                 return ConversationHandler.END
 
-            lines = ["<b>Selecciona la apuesta que realizaste:</b>\n"]
+            MAX_SHOW = 20
+            total = len(value_bets)
+            shown = value_bets[:MAX_SHOW]
+
+            lines = [f"<b>Selecciona la apuesta que realizaste:</b> (mostrando {len(shown)} de {total})\n"]
             bets_list = []
-            for i, (pred, match) in enumerate(value_bets, 1):
+            for i, (pred, match) in enumerate(shown, 1):
                 mdate = match.match_date
                 if mdate.tzinfo:
                     mdate_col = mdate.astimezone(BOGOTA_TZ)
@@ -292,6 +296,9 @@ async def cmd_registrar(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     f"   📅 {date_str} COL · {market} @ {pred.best_odds:.2f} · edge +{pred.edge*100:.1f}%"
                 )
                 bets_list.append(pred.id)
+
+            if total > MAX_SHOW:
+                lines.append(f"\n⚠️ <i>Hay {total - MAX_SHOW} apuestas más. Si la tuya no aparece, usa /buscar &lt;equipo&gt;</i>")
     except Exception as e:
         await update.message.reply_text(f"❌ Error consultando apuestas: <code>{e}</code>", parse_mode="HTML")
         return ConversationHandler.END
