@@ -209,13 +209,16 @@ def run_predictions():
 
 
 def send_daily_alerts_job():
-    """Job: envía alertas de value bets del día."""
+    """Job: envía alertas de value bets y luego el análisis fundamental."""
     try:
         from bot.alerts import send_daily_alerts
         sent = send_daily_alerts()
         log.info(f"[JOB] send_daily_alerts: {sent} alertas enviadas")
     except Exception as e:
         log.error(f"[JOB] send_daily_alerts falló: {e}")
+
+    # Mensaje 2: análisis fundamental (llega justo después del de predicciones)
+    run_fundamental_analysis_job()
 
 
 def run_predictions_and_alert_changes():
@@ -289,10 +292,5 @@ def build_scheduler() -> BackgroundScheduler:
     # Lunes 7:30 AM — Resumen semanal
     scheduler.add_job(send_weekly_report_job, CronTrigger(day_of_week="mon", hour=7, minute=30, timezone=BOGOTA_TZ), id="weekly_report", misfire_grace_time=GRACE)
 
-    # 9:15 AM — Análisis fundamental (después de predicciones y alertas)
-    scheduler.add_job(run_fundamental_analysis_job, CronTrigger(hour=9, minute=15, timezone=BOGOTA_TZ), id="fundamental_analysis", misfire_grace_time=GRACE)
-    # 2:45 PM — Re-análisis vespertino
-    scheduler.add_job(run_fundamental_analysis_job, CronTrigger(hour=14, minute=45, timezone=BOGOTA_TZ), id="fundamental_analysis_pm", misfire_grace_time=GRACE)
-
-    log.info("Scheduler configurado con 9 jobs.")
+    log.info("Scheduler configurado con 7 jobs.")
     return scheduler
