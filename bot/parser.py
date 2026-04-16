@@ -51,6 +51,95 @@ def label_to_market(label: str, home: str = "", away: str = "") -> str:
 
 
 # ──────────────────────────────────────────────
+# Parser 0: formato compacto sin separadores
+# Ej: "Inter vs Cagliari (17/04)Under 2.52.5043.7%★★★★★STAKE ALTO"
+# ──────────────────────────────────────────────
+
+_MARKETS_RE = (
+    r"Under\s*2[.,]5"
+    r"|Over\s*2[.,]5"
+    r"|Visitante"
+    r"|Local"
+    r"|Empate"
+    r"|BTTS\s*S[ií]"
+    r"|BTTS\s*No"
+)
+
+_STAKE_RE = (
+    r"STAKE\s+"
+    r"(?:MUY\s+)?"
+    r"(?:MEDIO\s*[-–]\s*ALTO"
+    r"|PEQUEÑO\s*[-–]\s*MEDIO"
+    r"|ALTO"
+    r"|MEDIO"
+    r"|PEQUEÑO"
+    r"|MUY\s+PEQUEÑO)"
+)
+
+_COMPACT_ROW_RE = re.compile(
+    r"(.+?)\s+vs\s+(.+?)\s*\((\d{1,2}/\d{2})\)"   # home vs away (DD/MM)
+    r"(" + _MARKETS_RE + r")"                        # mercado
+    r"(\d+\.\d{2})"                                  # cuota  (X.XX)
+    r"(\d+\.?\d*)%"                                  # edge%
+    r"(★+)"                                          # estrellas
+    r"(" + _STAKE_RE + r")",                          # STAKE nivel
+    re.IGNORECASE | re.UNICODE,
+)
+
+_STAKE_MAP = {
+    "alto":          "alto",
+    "medio-alto":    "medio",
+    "medio alto":    "medio",
+    "medio":         "medio",
+    "pequeño-medio": "pequeño",
+    "pequeño medio": "pequeño",
+    "pequeño":       "pequeño",
+    "muy pequeño":   "muy_pequeño",
+}
+
+def _normalize_stake(raw: str) -> str:
+    """Normaliza 'STAKE MEDIO-ALTO' → 'medio'."""
+    clean = raw.upper().replace("STAKE", "").strip().lower()
+    for key, val in _STAKE_MAP.items():
+        if key in clean:
+            return val
+    return clean
+
+
+def _parse_compact(text: str) -> list[dict]:
+    """
+    Parser para el formato compacto del Proyecto Claude sin separadores:
+    '{home} vs {away} ({DD/MM}){mercado}{cuota}{edge%}{★+}{STAKE nivel}'
+    """
+    bets = []
+    for m in _COMPACT_ROW_RE.finditer(text):
+        stars = len(m.group(7))
+        if stars < 4:
+            continue
+        home         = m.group(1).strip()
+        away         = m.group(2).strip()
+        fecha_str    = m.group(3).strip()
+        market_label = m.group(4).strip()
+        cuota        = float(m.group(5))
+        edge         = float(m.group(6)) / 100
+        stake_rec    = _normalize_stake(m.group(8))
+
+        bets.append({
+            "fecha_str":    fecha_str,
+            "home_team":    home,
+            "away_team":    away,
+            "market_label": market_label,
+            "cuota":        cuota,
+            "prob_modelo":  None,
+            "edge":         edge,
+            "contexto_clave": "",
+            "stars":        stars,
+            "stake_rec":    stake_rec,
+        })
+    return bets
+
+
+# ──────────────────────────────────────────────
 # Parser 1: tabla markdown (| separadores |)
 # ──────────────────────────────────────────────
 
@@ -190,29 +279,36 @@ def _parse_ranking(text: str) -> list[dict]:
 def parse_analysis(text: str) -> list[dict]:
     """
     Parsea el output completo del Proyecto Claude.
-    Devuelve lista de apuestas ★★★★+ listas para guardar.
+    Prueba 3 formatos en orden y devuelve el primero que encuentre resultados.
+    Solo retorna apuestas ★★★★+.
     """
+    # 1. Formato compacto (el que usa el Proyecto Claude del usuario)
+    compact_bets = _parse_compact(text)
+    if compact_bets:
+        return compact_bets
+
+    # 2. Tabla markdown con pipes
     table_bets = _parse_table(text)
+
+    # 3. Sección de ranking con ★ headers y "→ stake"
     ranking_bets = _parse_ranking(text)
 
     if not table_bets and not ranking_bets:
         return []
 
-    # Construir dict de stakes del ranking para enriquecer la tabla
+    # Enriquecer tabla con stake_rec del ranking si lo hay
     ranking_by_key: dict[str, str] = {}
     for rb in ranking_bets:
         key = f"{rb['home_team'].lower()}|{rb['away_team'].lower()}|{rb['market_label'].lower()}"
         ranking_by_key[key] = rb["stake_rec"]
 
     if table_bets:
-        # Enriquecer tabla con stake_rec del ranking
         for b in table_bets:
             key = f"{b['home_team'].lower()}|{b['away_team'].lower()}|{b['market_label'].lower()}"
             if not b["stake_rec"] and key in ranking_by_key:
                 b["stake_rec"] = ranking_by_key[key]
         return table_bets
 
-    # Solo ranking (sin tabla)
     return ranking_bets
 
 
