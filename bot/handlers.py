@@ -1188,6 +1188,150 @@ async def cmd_proximos(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("\n".join(lines), parse_mode="HTML")
 
 
+async def cmd_noticias(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Muestra el último análisis fundamental guardado."""
+    import pytz
+    from database.models import FundamentalBet
+    from datetime import datetime, timezone, timedelta
+    BOGOTA_TZ = pytz.timezone("America/Bogota")
+
+    with get_db() as db:
+        today_utc = datetime.now(timezone.utc) - timedelta(hours=24)
+        bets = (
+            db.query(FundamentalBet)
+            .filter(
+                FundamentalBet.analysis_date >= today_utc,
+                FundamentalBet.stars >= 4,
+            )
+            .order_by(FundamentalBet.stars.desc(), FundamentalBet.edge.desc())
+            .all()
+        )
+
+        if not bets:
+            await update.message.reply_text(
+                "📭 <b>Sin análisis reciente.</b>\n\nUsa /analisis para ejecutarlo ahora.",
+                parse_mode="HTML",
+            )
+            return
+
+        lines = ["🔍 <b>Último Análisis Fundamental</b>\n"]
+        for fb in bets:
+            stars_str = "★" * fb.stars
+            mdate = fb.match_date
+            if mdate.tzinfo:
+                mdate_col = mdate.astimezone(BOGOTA_TZ)
+            else:
+                mdate_col = pytz.utc.localize(mdate).astimezone(BOGOTA_TZ)
+            date_str = mdate_col.strftime("%d/%m %H:%M")
+            resultado_str = {"win": "✅ WIN", "loss": "❌ LOSS", "pending": "⏳"}.get(fb.resultado, "⏳")
+            lines.append(
+                f"\n{stars_str} <b>{fb.home_team} vs {fb.away_team}</b> — {date_str}\n"
+                f"  {fb.market_label} @ {fb.cuota:.2f} · edge {fb.edge*100:+.1f}%\n"
+                f"  📝 {fb.contexto_clave}\n"
+                f"  stake {fb.stake_rec} · {resultado_str}"
+            )
+
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+
+async def cmd_stats_bot(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Stats automáticas basadas en el análisis fundamental (★★★★+)."""
+    from database.models import FundamentalBet
+    from datetime import datetime, timezone
+
+    with get_db() as db:
+        bets = (
+            db.query(FundamentalBet)
+            .filter(FundamentalBet.stars >= 4)
+            .all()
+        )
+
+        if not bets:
+            await update.message.reply_text(
+                "📊 <b>Sin datos de análisis fundamental aún.</b>\n\nEl análisis corre automáticamente cada día a las 9:15 COL.\nO usa /analisis para ejecutarlo ahora.",
+                parse_mode="HTML",
+            )
+            return
+
+        total = len(bets)
+        terminadas = [b for b in bets if b.resultado in ("win", "loss")]
+        pendientes = [b for b in bets if b.resultado == "pending"]
+        wins = [b for b in terminadas if b.resultado == "win"]
+        losses = [b for b in terminadas if b.resultado == "loss"]
+
+        if terminadas:
+            win_rate = len(wins) / len(terminadas) * 100
+            total_pl = sum(b.profit_loss or 0 for b in terminadas)
+            roi = (total_pl / len(terminadas)) * 100
+        else:
+            win_rate = 0
+            total_pl = 0
+            roi = 0
+
+        emoji_roi = "🟢" if roi >= 0 else "🔴"
+
+        # Stats por estrellas
+        stars5 = [b for b in terminadas if b.stars == 5]
+        stars4 = [b for b in terminadas if b.stars == 4]
+
+        lines = [
+            "📊 <b>Stats Análisis Fundamental (★★★★+)</b>\n",
+            f"Total recomendadas: <b>{total}</b>",
+            f"✅ Terminadas: {len(terminadas)} | ⏳ Pendientes: {len(pendientes)}",
+        ]
+
+        if terminadas:
+            lines += [
+                f"\n<b>Resultados:</b>",
+                f"  ✅ Ganadas: {len(wins)} | ❌ Perdidas: {len(losses)}",
+                f"  Win rate: <b>{win_rate:.1f}%</b>",
+                f"  {emoji_roi} ROI: <b>{roi:+.1f}%</b> (flat stake 1u)",
+                f"  P/L total: <b>{total_pl:+.2f}u</b>",
+            ]
+
+            if stars5:
+                s5_wins = sum(1 for b in stars5 if b.resultado == "win")
+                s5_roi = (sum(b.profit_loss or 0 for b in stars5) / len(stars5)) * 100
+                lines.append(f"\n★★★★★ ({len(stars5)} apuestas): {s5_wins}W/{len(stars5)-s5_wins}L · ROI {s5_roi:+.1f}%")
+
+            if stars4:
+                s4_wins = sum(1 for b in stars4 if b.resultado == "win")
+                s4_roi = (sum(b.profit_loss or 0 for b in stars4) / len(stars4)) * 100
+                lines.append(f"★★★★ ({len(stars4)} apuestas): {s4_wins}W/{len(stars4)-s4_wins}L · ROI {s4_roi:+.1f}%")
+
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+
+async def cmd_analisis(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Fuerza el análisis fundamental ahora."""
+    await update.message.reply_text(
+        "🔍 Ejecutando análisis fundamental...\n"
+        "Esto puede tomar 30-60 segundos.",
+        parse_mode="HTML",
+    )
+    try:
+        import asyncio
+        from bot.fundamental_analysis import run_fundamental_analysis
+        saved = await asyncio.to_thread(run_fundamental_analysis)
+        if saved == 0:
+            await update.message.reply_text(
+                "⚠️ No se encontraron apuestas recomendadas (★★★★+).\n"
+                "Revisa /noticias para ver el análisis completo.",
+                parse_mode="HTML",
+            )
+        else:
+            await update.message.reply_text(
+                f"✅ Análisis completado. <b>{saved}</b> apuesta(s) recomendada(s) guardadas.\n"
+                f"Usa /noticias para verlas.",
+                parse_mode="HTML",
+            )
+    except Exception as e:
+        await update.message.reply_text(
+            f"❌ Error en el análisis: <code>{e}</code>",
+            parse_mode="HTML",
+        )
+
+
 async def cmd_forzar(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Fuerza la ejecución de predicciones y envío de alertas ahora mismo."""
     import asyncio
@@ -1237,6 +1381,9 @@ def build_application() -> Application:
     app.add_handler(CommandHandler("apuestas", cmd_apuestas))
     app.add_handler(CommandHandler("proximos", cmd_proximos))
     app.add_handler(CommandHandler("forzar", cmd_forzar))
+    app.add_handler(CommandHandler("noticias", cmd_noticias))
+    app.add_handler(CommandHandler("analisis", cmd_analisis))
+    app.add_handler(CommandHandler("stats_bot", cmd_stats_bot))
 
     # Conversación: registrar apuesta
     registrar_conv = ConversationHandler(

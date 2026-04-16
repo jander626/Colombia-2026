@@ -251,6 +251,16 @@ def send_weekly_report_job():
         log.error(f"[JOB] send_weekly_report falló: {e}")
 
 
+def run_fundamental_analysis_job():
+    """Job: análisis fundamental con Claude API + Tavily."""
+    try:
+        from bot.fundamental_analysis import run_fundamental_analysis
+        saved = run_fundamental_analysis()
+        log.info(f"[JOB] fundamental_analysis: {saved} apuestas guardadas")
+    except Exception as e:
+        log.error(f"[JOB] fundamental_analysis falló: {e}", exc_info=True)
+
+
 def build_scheduler() -> BackgroundScheduler:
     """Construye el scheduler con todos los jobs programados."""
     scheduler = BackgroundScheduler(timezone=BOGOTA_TZ)
@@ -279,5 +289,10 @@ def build_scheduler() -> BackgroundScheduler:
     # Lunes 7:30 AM — Resumen semanal
     scheduler.add_job(send_weekly_report_job, CronTrigger(day_of_week="mon", hour=7, minute=30, timezone=BOGOTA_TZ), id="weekly_report", misfire_grace_time=GRACE)
 
-    log.info("Scheduler configurado con 7 jobs.")
+    # 9:15 AM — Análisis fundamental (después de predicciones y alertas)
+    scheduler.add_job(run_fundamental_analysis_job, CronTrigger(hour=9, minute=15, timezone=BOGOTA_TZ), id="fundamental_analysis", misfire_grace_time=GRACE)
+    # 2:45 PM — Re-análisis vespertino
+    scheduler.add_job(run_fundamental_analysis_job, CronTrigger(hour=14, minute=45, timezone=BOGOTA_TZ), id="fundamental_analysis_pm", misfire_grace_time=GRACE)
+
+    log.info("Scheduler configurado con 9 jobs.")
     return scheduler

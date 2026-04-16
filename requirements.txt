@@ -12,3 +12,5 @@ plotly>=5.18.0
 python-dotenv>=1.0.0
 loguru>=0.7.0
 pytz>=2024.1
+anthropic>=0.40.0
+tavily-python>=0.3.0

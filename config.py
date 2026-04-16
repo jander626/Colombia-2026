@@ -82,3 +82,6 @@ ODDS_API_BASE_URL = "https://api.the-odds-api.com/v4"
 
 # Temporadas a descargar (formato: "2526" para 2025-2026)
 HISTORICAL_SEASONS = ["2122", "2223", "2324", "2425", "2526"]
+
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
+TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "")

@@ -94,3 +94,36 @@ class UserBet(Base):
     profit_loss = Column(Float)
     notes = Column(Text)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class FundamentalBet(Base):
+    __tablename__ = "fundamental_bets"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    match_id = Column(Integer, ForeignKey("matches.id"), nullable=True)
+    prediction_id = Column(Integer, ForeignKey("predictions.id"), nullable=True)
+
+    # Info del partido (guardada directamente)
+    match_date = Column(DateTime, nullable=False)
+    home_team = Column(Text, nullable=False)
+    away_team = Column(Text, nullable=False)
+    league = Column(Text)
+
+    # Detalle de la apuesta
+    market = Column(Text, nullable=False)        # over_2.5, away_win, etc.
+    market_label = Column(Text)                  # "Under 2.5", "Visitante"
+    cuota = Column(Float)
+    edge = Column(Float)
+    prob_modelo = Column(Float)
+
+    # Análisis fundamental
+    stars = Column(Integer)                      # 1-5
+    stake_rec = Column(Text)                     # alto/medio/pequeño/muy_pequeño/pasar
+    contexto_clave = Column(Text)
+
+    # Resultado (se llena automáticamente cuando termina el partido)
+    resultado = Column(Text, default="pending")  # pending/win/loss/void
+    profit_loss = Column(Float)
+
+    analysis_date = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))

@@ -123,6 +123,22 @@ def _calculate_pnl(db, match: Match):
                 bet.result = "loss"
                 bet.profit_loss = -bet.stake_amount
 
+    # Resolver FundamentalBets ligados a este partido
+    from database.models import FundamentalBet
+    fund_bets = (
+        db.query(FundamentalBet)
+        .filter(FundamentalBet.match_id == match.id, FundamentalBet.resultado == "pending")
+        .all()
+    )
+    for fb in fund_bets:
+        won = _resolve_market(fb.market, home_goals, away_goals)
+        if won:
+            fb.resultado = "win"
+            fb.profit_loss = round((fb.cuota - 1), 4)  # ganancia en unidades (flat stake 1u)
+        else:
+            fb.resultado = "loss"
+            fb.profit_loss = -1.0
+
     log.info(
         f"P/L calculado: {match.home_team} {home_goals}-{away_goals} {match.away_team}"
     )

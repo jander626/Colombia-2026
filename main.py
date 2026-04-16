@@ -105,7 +105,7 @@ def _notify_ready():
         send_message_sync(
             "✅ <b>BetCol listo</b>\n\n"
             "El modelo ha sido entrenado y las cuotas están actualizadas.\n"
-            "Puedes usar /analizar, /hoy o /diagnostico."
+            "Puedes usar /analizar, /hoy, /noticias, /stats_bot o /diagnostico."
         )
     except Exception as e:
         log.warning(f"[STARTUP] No se pudo notificar inicio: {e}")
