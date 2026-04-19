@@ -67,7 +67,7 @@ def run_predictions():
             for league, cnt in sorted(leagues_in_db.items()):
                 log.info(f"[PRED]   {league}: {cnt} partidos históricos")
 
-            # Preparar DataFrame para entrenamiento
+            # Preparar DataFrame para entrenamiento (incluye liga para calibración)
             data = [
                 {
                     "HomeTeam": m.home_team,
@@ -75,6 +75,7 @@ def run_predictions():
                     "FTHG": m.home_goals,
                     "FTAG": m.away_goals,
                     "Date": m.match_date,
+                    "League": m.league,
                 }
                 for m in historical
             ]
@@ -102,7 +103,10 @@ def run_predictions():
 
             for match in upcoming:
                 try:
-                    pred = model.predict_match(match.home_team, match.away_team)
+                    pred = model.predict_match(match.home_team, match.away_team, league=match.league)
+                    # Guardar contexto de liga y xG implícito para uso downstream (value_finder)
+                    pred["_league"] = match.league
+                    pred["_total_xg"] = pred["home_expected_goals"] + pred["away_expected_goals"]
                     predictions_map[match.id] = pred
 
                     odds = get_best_odds_by_market(db, match.id)

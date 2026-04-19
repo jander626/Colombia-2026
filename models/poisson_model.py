@@ -19,6 +19,10 @@ class DixonColesModel:
         self._defence = {}
         self._home_adv = 0.25
         self._rho = -0.1
+        # Factor multiplicativo por liga (corrige sesgo de base rate)
+        # Se calcula post-fit: league_factor = goles_reales_liga / goles_predichos_liga
+        self._league_factors: dict[str, float] = {}
+        self._team_to_league: dict[str, str] = {}
 
     def _time_weight(self, days_ago: float) -> float:
         return np.exp(-self.xi * days_ago)
@@ -43,6 +47,8 @@ class DixonColesModel:
         """
         Entrenar el modelo con datos históricos.
         matches_df debe tener: HomeTeam, AwayTeam, FTHG, FTAG, Date (o match_date).
+        Opcional: columna 'League' — si está presente, se calculan factores
+        multiplicativos por liga para corregir el sesgo de base rate de goles.
         """
         if current_date is None:
             current_date = pd.Timestamp.now(tz="UTC")
@@ -57,6 +63,13 @@ class DixonColesModel:
         df = df.dropna(subset=["Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG"])
         df["FTHG"] = df["FTHG"].astype(int)
         df["FTAG"] = df["FTAG"].astype(int)
+
+        # Mapeo team → liga (del último partido observado de cada equipo)
+        if "League" in df.columns:
+            df_sorted = df.sort_values("Date")
+            for _, row in df_sorted.iterrows():
+                self._team_to_league[row["HomeTeam"]] = row["League"]
+                self._team_to_league[row["AwayTeam"]] = row["League"]
 
         if current_date.tzinfo is None:
             current_date = pd.Timestamp(current_date, tz="UTC")
@@ -141,11 +154,13 @@ class DixonColesModel:
 
         # L-BFGS-B: soporta bounds nativamente, no requiere cómputo de Jacobiano de restricciones.
         # Es 10-50x más rápido que SLSQP para espacios de parámetros grandes (>100 params).
+        # rho acotado a [-0.15, 0.05] para limitar inflación artificial de scorelines bajos
+        # (0-0, 1-0, 0-1, 1-1) que sesgaba U2.5 hacia arriba.
         param_bounds = (
             [(-3.0,  3.0)] * n_free +   # attack
             [(-3.0,  3.0)] * n_free +   # defence
             [(-0.5,  2.0)]          +   # home advantage
-            [(-1.0,  1.0)]              # rho
+            [(-0.15, 0.05)]             # rho (bounded para evitar over-correction)
         )
 
         result = minimize(
@@ -168,12 +183,51 @@ class DixonColesModel:
         self._rho      = result.x[-1]
 
         log.info(f"Modelo entrenado. Home advantage: {self._home_adv:.4f}, rho: {self._rho:.4f}")
+
+        # ── Calibración por liga: factor = goles_reales / goles_predichos ──
+        # Corrige el sesgo de base rate (el modelo global infravalora Bundesliga,
+        # sobrevalora La Liga en tasa de goles totales).
+        if "League" in df.columns:
+            # Reconstruir home_exp/away_exp para todo el dataset con parámetros finales
+            attack_full  = np.append(result.x[:n_free],        0.0)
+            defence_full = np.append(result.x[n_free:2*n_free], 0.0)
+            home_exp_all = np.exp(
+                np.clip(attack_full[home_idx] + defence_full[away_idx] + self._home_adv, -10, 10)
+            )
+            away_exp_all = np.exp(
+                np.clip(attack_full[away_idx] + defence_full[home_idx],                  -10, 10)
+            )
+
+            league_arr = df["League"].values
+            self._league_factors = {}
+            for league in np.unique(league_arr):
+                mask = (league_arr == league)
+                if mask.sum() < 30:
+                    continue   # muy pocas muestras, no calibrar
+                actual_total   = (hg_arr[mask].astype(float) + ag_arr[mask].astype(float)).sum()
+                predicted_total = (home_exp_all[mask] + away_exp_all[mask]).sum()
+                if predicted_total > 0:
+                    factor = actual_total / predicted_total
+                    # Clamp para evitar extremos por ruido: [0.80, 1.25]
+                    factor = float(np.clip(factor, 0.80, 1.25))
+                    self._league_factors[league] = factor
+                    log.info(
+                        f"[MODEL] Liga '{league}': factor={factor:.3f} "
+                        f"(real {actual_total/mask.sum():.2f} vs pred {predicted_total/mask.sum():.2f} gls/partido, "
+                        f"n={int(mask.sum())})"
+                    )
+
         return self
 
-    def predict_match(self, home_team: str, away_team: str, max_goals: int = 7) -> dict:
+    def predict_match(self, home_team: str, away_team: str, max_goals: int = 7,
+                      league: str = None) -> dict:
         """
         Predecir probabilidades para un partido.
         Retorna dict con probabilidades para todos los mercados.
+
+        league: liga del partido. Si se provee y hay un factor calibrado,
+                se aplica como multiplicador a home_exp/away_exp para corregir
+                el sesgo de base rate de la liga.
         """
         if self.params is None:
             raise RuntimeError("El modelo no ha sido entrenado. Llama a fit() primero.")
@@ -186,6 +240,17 @@ class DixonColesModel:
 
         home_exp = max(np.exp(attack_home + defence_away + self._home_adv), 0.001)
         away_exp = max(np.exp(attack_away + defence_home), 0.001)
+
+        # ── Corrección por liga (base rate adjustment) ──
+        # Si no se pasa 'league' explícito, intentar inferirlo del mapeo team→league
+        effective_league = league
+        if effective_league is None:
+            effective_league = self._team_to_league.get(home_team) or self._team_to_league.get(away_team)
+
+        league_factor = self._league_factors.get(effective_league, 1.0) if effective_league else 1.0
+        if league_factor != 1.0:
+            home_exp = home_exp * league_factor
+            away_exp = away_exp * league_factor
 
         # Matriz de probabilidades de resultados exactos
         score_matrix = np.zeros((max_goals + 1, max_goals + 1))

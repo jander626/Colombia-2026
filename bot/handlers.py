@@ -1564,6 +1564,149 @@ async def cmd_forzar(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"❌ Error enviando alertas: <code>{e}</code>", parse_mode="HTML")
 
 
+# ── /calibracion — diagnóstico de calibración del modelo ────────────────
+async def cmd_calibracion(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """
+    Compara probabilidad predicha del modelo vs win rate real, agrupado por
+    liga y mercado. Un delta muy negativo (ej. predice 60%, gana 40%) indica
+    el modelo está sobreconfiando ese mercado en esa liga.
+    """
+    from database.models import Prediction, Match
+    from data.results_updater import _resolve_market
+    from datetime import datetime, timezone, timedelta
+
+    await update.message.reply_text(
+        "📐 Calculando calibración sobre los últimos 90 días...",
+        parse_mode="HTML",
+    )
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=90)
+
+    with get_db() as db:
+        rows = (
+            db.query(Prediction, Match)
+            .join(Match, Prediction.match_id == Match.id)
+            .filter(
+                Match.status == "finished",
+                Match.home_goals.isnot(None),
+                Match.away_goals.isnot(None),
+                Match.match_date >= cutoff,
+            )
+            .all()
+        )
+
+        if not rows:
+            await update.message.reply_text(
+                "📊 Sin predicciones resueltas aún en los últimos 90 días.",
+                parse_mode="HTML",
+            )
+            return
+
+        # Agrupar por (liga, mercado)
+        buckets: dict[tuple[str, str], list[tuple[float, bool]]] = {}
+        for pred, match in rows:
+            if pred.model_probability is None:
+                continue
+            won = _resolve_market(pred.market, match.home_goals, match.away_goals)
+            if won is None:
+                continue
+            key = (match.league or "?", pred.market)
+            buckets.setdefault(key, []).append((float(pred.model_probability), bool(won)))
+
+    if not buckets:
+        await update.message.reply_text(
+            "📊 No se pudo resolver ningún mercado en las predicciones pasadas.",
+            parse_mode="HTML",
+        )
+        return
+
+    # Construir tabla ordenada por delta (peor calibración arriba = overconfident)
+    stats = []
+    for (league, market), items in buckets.items():
+        n = len(items)
+        if n < 5:
+            continue
+        avg_pred = sum(p for p, _ in items) / n
+        win_rate = sum(1 for _, w in items if w) / n
+        delta = win_rate - avg_pred
+        stats.append({
+            "league":   league,
+            "market":   market,
+            "n":        n,
+            "pred":     avg_pred,
+            "real":     win_rate,
+            "delta":    delta,
+        })
+
+    if not stats:
+        await update.message.reply_text(
+            "📊 No hay suficientes muestras (mín. 5 por combinación) para calibrar.",
+            parse_mode="HTML",
+        )
+        return
+
+    # Resumen global por mercado (todas las ligas juntas)
+    global_by_market: dict[str, list[tuple[float, bool]]] = {}
+    for (_, market), items in buckets.items():
+        global_by_market.setdefault(market, []).extend(items)
+
+    global_stats = []
+    for market, items in global_by_market.items():
+        n = len(items)
+        if n < 10:
+            continue
+        avg_pred = sum(p for p, _ in items) / n
+        win_rate = sum(1 for _, w in items if w) / n
+        global_stats.append({
+            "market": market,
+            "n":      n,
+            "pred":   avg_pred,
+            "real":   win_rate,
+            "delta":  win_rate - avg_pred,
+        })
+    global_stats.sort(key=lambda x: x["delta"])
+
+    # Detalles por liga-mercado: peor calibración primero
+    stats.sort(key=lambda x: x["delta"])
+
+    def _fmt_delta(d: float) -> str:
+        if d >= 0.02:
+            return f"🟢 {d*100:+.1f}%"
+        elif d <= -0.05:
+            return f"🔴 {d*100:+.1f}%"
+        elif d <= -0.02:
+            return f"🟡 {d*100:+.1f}%"
+        return f"⚪ {d*100:+.1f}%"
+
+    lines = [
+        "📐 <b>Calibración del modelo (últimos 90d)</b>",
+        "<i>Delta = win real − prob predicha</i>",
+        "<i>🔴 ≤ -5% → el modelo sobreconfía este mercado</i>",
+        "",
+        "<b>━ GLOBAL POR MERCADO ━</b>",
+    ]
+    for s in global_stats:
+        lines.append(
+            f"• <b>{s['market']}</b> (n={s['n']}) · "
+            f"pred {s['pred']*100:.0f}% vs real {s['real']*100:.0f}% → {_fmt_delta(s['delta'])}"
+        )
+
+    lines.append("")
+    lines.append("<b>━ PEOR CALIBRACIÓN (liga × mercado) ━</b>")
+    for s in stats[:15]:
+        liga_short = (s["league"] or "?")[:25]
+        lines.append(
+            f"• {liga_short} / <b>{s['market']}</b> (n={s['n']}) · "
+            f"pred {s['pred']*100:.0f}% vs real {s['real']*100:.0f}% → {_fmt_delta(s['delta'])}"
+        )
+
+    msg = "\n".join(lines)
+    if len(msg) > 4000:
+        msg = msg[:3980] + "\n... (truncado)"
+
+    await update.message.reply_text(msg, parse_mode="HTML")
+
+
 def build_application() -> Application:
     """Construye y configura la aplicación de Telegram."""
     app = Application.builder().token(TELEGRAM_TOKEN).build()
@@ -1584,6 +1727,7 @@ def build_application() -> Application:
     app.add_handler(CommandHandler("noticias", cmd_noticias))
     app.add_handler(CommandHandler("analisis", cmd_analisis))
     app.add_handler(CommandHandler("stats_bot", cmd_stats_bot))
+    app.add_handler(CommandHandler("calibracion", cmd_calibracion))
 
     # Conversación: guardar análisis fundamental (pegado manual)
     guardar_conv = ConversationHandler(
