@@ -57,8 +57,10 @@ def format_value_bet_alert(match: Match, prediction: Prediction, bankroll: float
         f"🤖 <b>Prob. modelo:</b> {prediction.model_probability * 100:.1f}%\n"
         f"💹 <b>Prob. implícita cuota:</b> {implied_prob * 100:.1f}%\n"
         f"✅ <b>Edge estimado:</b> +{prediction.edge * 100:.1f}%\n\n"
-        f"💰 <b>Stake sugerido (Quarter Kelly):</b> {kelly_info['stake_pct']}% del bankroll\n"
-        f"   → Con bankroll ${bankroll:,.0f} COP → apostar ${kelly_info['stake_amount']:,} COP\n\n"
+        f"💰 <b>Stake sugerido:</b> {stake_tier(prediction.edge, bankroll)[0]} "
+        f"· {stake_tier(prediction.edge, bankroll)[1]*100:.0f}% "
+        f"· ${_fmt_cop(stake_tier(prediction.edge, bankroll)[2])} COP\n"
+        f"   <i>(Kelly ref: {kelly_info['stake_pct']}% · ${kelly_info['stake_amount']:,} COP)</i>\n\n"
         f"⚠️ <i>Verificar cuota actual en Betplay/Wplay antes de apostar</i>\n"
         f"🔗 <i>Edge mínimo recomendado: 5%</i>"
     )
@@ -74,6 +76,25 @@ MARKET_SHORT = {
     "draw":      "Empate",
     "away_win":  "Visitante",
 }
+
+
+# Tiers de stake según edge. Bankroll 500.000 COP → 5% = 25k, 3% = 15k, 1% = 5k.
+# Coincide con el framework del proyecto de Claude (alto/medio/pequeño).
+def stake_tier(edge: float, bankroll: float) -> tuple[str, float, int]:
+    """Devuelve (label, pct, amount_cop) según el edge."""
+    if edge >= 0.08:
+        pct = 0.05
+        return ("🔥 ALTO", pct, int(bankroll * pct))
+    if edge >= 0.05:
+        pct = 0.03
+        return ("💪 MEDIO", pct, int(bankroll * pct))
+    pct = 0.01
+    return ("🎲 PEQUEÑO", pct, int(bankroll * pct))
+
+
+def _fmt_cop(amount: int) -> str:
+    """Formatea entero como '25.000' (separador de miles con punto, estilo CO)."""
+    return f"{amount:,.0f}".replace(",", ".")
 
 
 def format_bets_consolidated(bets: list, bankroll: float = DEFAULT_BANKROLL,
@@ -142,21 +163,21 @@ def format_bets_consolidated(bets: list, bankroll: float = DEFAULT_BANKROLL,
         for pred in sorted(preds, key=lambda p: -p.edge):
             mk = f"{match_id}:{pred.market}"
             is_seen = mk in seen_markets
-            ki = kelly.calculate_stake(
-                model_prob=pred.model_probability,
-                decimal_odds=pred.best_odds or 2.0,
-                bankroll=bankroll,
-            )
             mshort = MARKET_SHORT.get(pred.market, pred.market)
             icon = "🔁" if is_seen else ("✅" if pred.edge >= 0.08 else "🟡")
+            tier_label, tier_pct, tier_cop = stake_tier(pred.edge, bankroll)
             lines.append(
-                f"  {icon} {mshort}: mod={pred.model_probability*100:.0f}%"
-                f" cuota={pred.best_odds:.2f} edge=+{pred.edge*100:.1f}%"
-                f" stake={ki['stake_pct']}%"
+                f"  {icon} <b>{mshort}</b> · cuota {pred.best_odds:.2f} · "
+                f"mod {pred.model_probability*100:.0f}% · edge +{pred.edge*100:.1f}%"
+            )
+            lines.append(
+                f"     → {tier_label} · {tier_pct*100:.0f}% · ${_fmt_cop(tier_cop)} COP"
             )
 
     lines += ["", "─────────────────────",
-              "⚠️ <i>Verificar cuota en Betplay/Wplay antes de apostar</i>"]
+              f"💼 Bankroll referencia: ${_fmt_cop(int(bankroll))} COP",
+              "🔥 ALTO 5% · 💪 MEDIO 3% · 🎲 PEQUEÑO 1%",
+              "⚠️ <i>Verifica cuota en Betplay/Wplay antes de apostar</i>"]
     return "\n".join(lines)
 
 
