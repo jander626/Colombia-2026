@@ -26,6 +26,26 @@ HIGH_SCORING_LEAGUES = {
 HIGH_SCORING_U25_MAX_TOTAL_XG = 2.30
 
 
+# Ligas con promedio histórico de goles por partido ≤ 2.45.
+# Espejo del caso anterior: aquí el modelo tiende a SOBREESTIMAR O2.5 y
+# BTTS-Yes porque su baseline pooled (~2.65) es más alto que la realidad
+# táctica de la liga. Bloqueamos esos mercados si el total_xG no es
+# claramente alto.
+LOW_SCORING_LEAGUES = {
+    "La Liga", "Spanish La Liga", "LaLiga",
+    "Segunda División", "Spanish Segunda",
+    "Ligue 2",
+    "Greek Super League",
+    "Russian Premier League",
+    "Serie B",  # italiana
+}
+
+# Si total_xG < 2.70 en una liga defensiva, no emitir O2.5.
+LOW_SCORING_O25_MIN_TOTAL_XG = 2.70
+# Si total_xG < 2.55 en una liga defensiva, no emitir BTTS_YES.
+LOW_SCORING_BTTS_MIN_TOTAL_XG = 2.55
+
+
 class ValueFinder:
     def __init__(self, min_edge: float = 0.05):
         """min_edge: edge mínimo para considerar value bet (5% por defecto)."""
@@ -62,6 +82,8 @@ class ValueFinder:
 
         value_bets = []
         blocked_u25 = 0
+        blocked_o25 = 0
+        blocked_btts = 0
 
         for match_id, pred in predictions.items():
             if match_id not in odds_data:
@@ -107,6 +129,35 @@ class ValueFinder:
                     )
                     continue
 
+                # ── Filtro espejo: O2.5 en ligas defensivas ──
+                # Si el modelo predice total_xG bajo en una liga históricamente
+                # defensiva, descartar O2.5: el modelo sobreestima porque su
+                # baseline pooled es más alto que la realidad de la liga.
+                if (
+                    model_key == "over_2.5"
+                    and league in LOW_SCORING_LEAGUES
+                    and total_xg < LOW_SCORING_O25_MIN_TOTAL_XG
+                ):
+                    blocked_o25 += 1
+                    log.info(
+                        f"[VALUE FILTER] O2.5 bloqueado: {league} total_xg={total_xg:.2f} "
+                        f"(< {LOW_SCORING_O25_MIN_TOTAL_XG:.2f}) — liga defensiva, probable falso edge."
+                    )
+                    continue
+
+                # ── BTTS_YES en ligas defensivas con poco xG ──
+                if (
+                    model_key == "btts_yes"
+                    and league in LOW_SCORING_LEAGUES
+                    and total_xg < LOW_SCORING_BTTS_MIN_TOTAL_XG
+                ):
+                    blocked_btts += 1
+                    log.info(
+                        f"[VALUE FILTER] BTTS-Yes bloqueado: {league} total_xg={total_xg:.2f} "
+                        f"(< {LOW_SCORING_BTTS_MIN_TOTAL_XG:.2f}) — liga defensiva."
+                    )
+                    continue
+
                 value_bets.append({
                     "match_id": match_id,
                     "market": model_key,
@@ -120,6 +171,6 @@ class ValueFinder:
         value_bets.sort(key=lambda x: x["edge"], reverse=True)
         log.info(
             f"Value bets encontradas: {len(value_bets)} (min_edge={self.min_edge*100:.0f}%) "
-            f"| Bloqueadas U2.5 por filtro de liga: {blocked_u25}"
+            f"| Bloqueadas U2.5: {blocked_u25} | O2.5: {blocked_o25} | BTTS-Yes: {blocked_btts}"
         )
         return value_bets
