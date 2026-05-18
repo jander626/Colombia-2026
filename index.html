@@ -68,7 +68,6 @@
   .badge.paloma { background:rgba(61,142,232,.15); color:var(--p); }
   .badge.cepeda { background:rgba(61,232,160,.15); color:var(--c); }
   .empty { color:var(--muted); font-size:.9rem; text-align:center; padding:2rem; }
-  .bin-id-box { background:#0a0a0c; border:1px solid var(--accent); border-radius:8px; padding:.75rem 1rem; font-family:monospace; font-size:.8rem; color:var(--accent); word-break:break-all; margin-top:.75rem; }
 </style>
 </head>
 <body>
@@ -145,10 +144,6 @@
       <div class="stitle">Respuestas individuales</div>
       <div id="admin-table"></div>
     </div>
-    <div class="surface">
-      <div class="stitle">🔧 ID del bin (comparte con el desarrollador)</div>
-      <div class="bin-id-box" id="bin-id-display">cargando...</div>
-    </div>
     <button class="share-btn" id="btn-share-admin" onclick="copyLink()">🔗 Copiar link para compartir</button>
     <button class="share-btn" onclick="loadAdmin()" style="margin-top:.5rem">↻ Actualizar</button>
     <button class="share-btn" onclick="restart()" style="margin-top:.5rem">← Volver al cuestionario</button>
@@ -159,7 +154,7 @@
 <script>
 const MASTER_KEY = "$2a$10$RTfmSC0GxqtJ.SwSJqJaguA2TDeegKIZD9a2ikFtPWhjm8up7z1ny";
 const BASE = "https://api.jsonbin.io/v3";
-let BIN_ID = localStorage.getItem("quiz_bin_id") || null;
+const BIN_ID = "6a0a6ed5adc21f119ab6d8a3";
 const QS = [
   { tag:"🔒 Seguridad", text:"¿Cómo cree que Colombia debe combatir el crimen organizado y los grupos armados?", opts:[
     { t:"Con paz negociada y transformación social: atacar las causas profundas de la violencia.", s:[0,0,3] },
@@ -224,27 +219,13 @@ const DESC = {
     tags:["Paz negociada","Reforma agraria","Justicia social","Revolución ética","Transformación"] },
 };
 let userName="", cur=0, answers=Array(QS.length).fill(null), tapCount=0, tapTimer=null;
-async function getBinId() {
-  if (BIN_ID) return BIN_ID;
-  const r = await fetch(`${BASE}/b`, {
-    method:"POST",
-    headers:{ "Content-Type":"application/json", "X-Master-Key": MASTER_KEY, "X-Bin-Name":"quiz-colombia-2026", "X-Private":"false" },
-    body: JSON.stringify({ respuestas:[], totales:{ abelardo:0, paloma:0, cepeda:0, total:0 } })
-  });
-  const d = await r.json();
-  BIN_ID = d.metadata.id;
-  localStorage.setItem("quiz_bin_id", BIN_ID);
-  return BIN_ID;
-}
 async function readBin() {
-  const id = await getBinId();
-  const r = await fetch(`${BASE}/b/${id}/latest`, { headers:{ "X-Master-Key": MASTER_KEY } });
+  const r = await fetch(`${BASE}/b/${BIN_ID}/latest`, { headers:{ "X-Master-Key": MASTER_KEY } });
   const d = await r.json();
   return d.record;
 }
 async function writeBin(data) {
-  const id = await getBinId();
-  await fetch(`${BASE}/b/${id}`, {
+  await fetch(`${BASE}/b/${BIN_ID}`, {
     method:"PUT",
     headers:{ "Content-Type":"application/json", "X-Master-Key": MASTER_KEY },
     body: JSON.stringify(data)
@@ -335,8 +316,6 @@ async function loadAdmin() {
   document.getElementById("admin-total").textContent="...";
   document.getElementById("admin-bars").innerHTML="";
   document.getElementById("admin-table").innerHTML="";
-  const id = await getBinId();
-  document.getElementById("bin-id-display").textContent = id;
   try {
     const data=await readBin();
     const tot=data.totales||{abelardo:0,paloma:0,cepeda:0,total:0};
