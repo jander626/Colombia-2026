@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>¿Con quién votas? Colombia 2026</title>
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #0d0d0f; --surface: #16161a; --border: #2a2a30;
+    --text: #f0ede8; --muted: #888; --accent: #e8c547;
+    --a: #e84c3d; --p: #3d8ee8; --c: #3de8a0;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: 'DM Sans', sans-serif;
+    background: var(--bg); color: var(--text);
+    min-height: 100vh; display: flex; flex-direction: column;
+    align-items: center; padding: 2rem 1rem 4rem;
+  }
+  .wrap { max-width: 680px; width: 100%; }
+  .flag { display: flex; height: 5px; border-radius: 3px; overflow: hidden; margin-bottom: 2rem; cursor: pointer; }
+  .flag .y { flex:1; background:#fcd116; }
+  .flag .b { flex:1; background:#003893; }
+  .flag .r { flex:1; background:#ce1126; }
+  h1 { font-family:'Bebas Neue',sans-serif; font-size:clamp(2.8rem,8vw,5rem); letter-spacing:2px; line-height:1; text-align:center; }
+  h1 span { color:var(--accent); }
+  .sub { color:var(--muted); text-align:center; margin:.8rem 0 2.5rem; line-height:1.6; font-size:.95rem; }
+  .sub strong { color:var(--text); }
+  .progress-meta { display:flex; justify-content:space-between; font-size:.78rem; color:var(--muted); margin-bottom:.5rem; text-transform:uppercase; letter-spacing:1px; }
+  .progress-bar { height:3px; background:var(--border); border-radius:2px; overflow:hidden; margin-bottom:2.5rem; }
+  .progress-fill { height:100%; background:var(--accent); border-radius:2px; transition:width .5s cubic-bezier(.4,0,.2,1); }
+  .card { background:var(--surface); border:1px solid var(--border); border-radius:16px; padding:2rem; animation:slideIn .4s cubic-bezier(.4,0,.2,1); }
+  @keyframes slideIn { from{opacity:0;transform:translateY(16px)} to{opacity:1;transform:translateY(0)} }
+  .q-tag { font-size:.75rem; text-transform:uppercase; letter-spacing:2px; color:var(--accent); margin-bottom:.8rem; font-weight:600; }
+  .q-text { font-size:1.15rem; font-weight:500; line-height:1.55; margin-bottom:1.8rem; }
+  .opt { width:100%; background:transparent; border:1px solid var(--border); border-radius:10px; padding:.95rem 1.2rem; color:var(--text); font-family:'DM Sans',sans-serif; font-size:.92rem; text-align:left; cursor:pointer; line-height:1.5; margin-bottom:.65rem; transition:all .2s; display:block; }
+  .opt:hover { border-color:var(--accent); background:rgba(232,197,71,.04); transform:translateX(3px); }
+  .opt.sel { border-color:var(--accent); background:rgba(232,197,71,.08); border-left:3px solid var(--accent); }
+  .nav { display:flex; justify-content:space-between; margin-top:1.5rem; }
+  .btn-back { background:transparent; border:1px solid var(--border); color:var(--muted); font-family:'DM Sans',sans-serif; font-size:.9rem; padding:.6rem 1.2rem; border-radius:8px; cursor:pointer; transition:all .2s; }
+  .btn-back:disabled { opacity:.3; cursor:default; }
+  .btn-next { background:var(--accent); border:none; color:#0d0d0f; font-family:'DM Sans',sans-serif; font-weight:600; font-size:.95rem; padding:.75rem 2rem; border-radius:8px; cursor:pointer; transition:all .3s; opacity:0; pointer-events:none; transform:translateY(4px); }
+  .btn-next.show { opacity:1; pointer-events:all; transform:translateY(0); }
+  .btn-next:hover { background:#f5d86a; transform:translateY(-1px); box-shadow:0 4px 20px rgba(232,197,71,.3); }
+  .disclaimer { text-align:center; font-size:.72rem; color:#444; margin-top:2rem; line-height:1.6; }
+  .name-input { width:100%; background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:1rem 1.2rem; color:var(--text); font-family:'DM Sans',sans-serif; font-size:1rem; margin-top:1rem; outline:none; transition:border .2s; }
+  .name-input:focus { border-color:var(--accent); }
+  .name-input::placeholder { color:var(--muted); }
+  .surface { background:var(--surface); border:1px solid var(--border); border-radius:16px; padding:1.5rem; margin-bottom:1.5rem; }
+  .stitle { font-size:.72rem; text-transform:uppercase; letter-spacing:2px; color:var(--muted); margin-bottom:1.2rem; }
+  .score-row { display:flex; align-items:center; gap:1rem; margin-bottom:.9rem; }
+  .score-lbl { width:90px; font-size:.85rem; font-weight:500; flex-shrink:0; }
+  .score-bw { flex:1; height:8px; background:var(--border); border-radius:4px; overflow:hidden; }
+  .score-bf { height:100%; border-radius:4px; transition:width 1s cubic-bezier(.4,0,.2,1); }
+  .score-pct { width:36px; text-align:right; font-size:.85rem; font-weight:600; flex-shrink:0; }
+  .pill { display:inline-block; font-size:.75rem; padding:.28rem .7rem; border-radius:20px; font-weight:500; margin:.25rem .25rem 0 0; }
+  .share-btn { display:block; width:100%; background:transparent; border:1px solid var(--border); color:var(--muted); font-family:'DM Sans',sans-serif; font-size:.9rem; padding:.8rem; border-radius:10px; cursor:pointer; text-align:center; margin-top:.75rem; transition:all .2s; }
+  .share-btn:hover { border-color:var(--text); color:var(--text); }
+  .admin-stat { font-family:'Bebas Neue',sans-serif; font-size:3.5rem; color:var(--accent); line-height:1; text-align:center; }
+  .leader-badge { font-size:.65rem; background:rgba(255,255,255,.1); border-radius:10px; padding:.15rem .5rem; font-weight:600; letter-spacing:1px; margin-left:.4rem; vertical-align:middle; }
+  .resp-table { width:100%; border-collapse:collapse; font-size:.82rem; margin-top:.5rem; }
+  .resp-table th { text-align:left; padding:.5rem .75rem; color:var(--muted); font-weight:500; border-bottom:1px solid var(--border); font-size:.72rem; text-transform:uppercase; letter-spacing:1px; }
+  .resp-table td { padding:.6rem .75rem; border-bottom:1px solid #1e1e22; }
+  .resp-table tr:last-child td { border-bottom:none; }
+  .badge { display:inline-block; padding:.2rem .6rem; border-radius:6px; font-size:.78rem; font-weight:600; }
+  .badge.abelardo { background:rgba(232,76,61,.15); color:var(--a); }
+  .badge.paloma { background:rgba(61,142,232,.15); color:var(--p); }
+  .badge.cepeda { background:rgba(61,232,160,.15); color:var(--c); }
+  .empty { color:var(--muted); font-size:.9rem; text-align:center; padding:2rem; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="flag" id="flag">
+    <div class="y"></div><div class="b"></div><div class="r"></div>
+  </div>
+  <div id="screen-name">
+    <h1>¿CUÁL CANDIDATO<br>ES <span>TU MATCH?</span></h1>
+    <p class="sub">Antes de empezar, ¿cómo te llamas?</p>
+    <div class="card">
+      <div class="q-tag">👤 Identificación</div>
+      <div class="q-text">Ingresa tu nombre para personalizar tu resultado</div>
+      <input class="name-input" id="name-input" type="text" placeholder="Tu nombre..." maxlength="60" autocomplete="off">
+    </div>
+    <div class="nav">
+      <span></span>
+      <button class="btn-next show" id="btn-start" onclick="startQuiz()">Comenzar →</button>
+    </div>
+    <p class="disclaimer">Cuestionario informativo basado en planes de gobierno publicados. No es propaganda política.</p>
+  </div>
+  <div id="screen-quiz" style="display:none">
+    <div class="progress-meta">
+      <span id="q-label">Pregunta 1 de 10</span>
+      <span id="q-tag-top" style="color:var(--accent)"></span>
+    </div>
+    <div class="progress-bar"><div class="progress-fill" id="prog"></div></div>
+    <div class="card" id="card">
+      <div class="q-tag" id="q-tag"></div>
+      <div class="q-text" id="q-text"></div>
+      <div id="opts"></div>
+    </div>
+    <div class="nav">
+      <button class="btn-back" id="btn-back" onclick="goBack()">← Anterior</button>
+      <button class="btn-next" id="btn-next" onclick="goNext()">Siguiente →</button>
+    </div>
+    <p class="disclaimer">Cuestionario informativo. No es propaganda política.</p>
+  </div>
+  <div id="screen-result" style="display:none">
+    <div style="text-align:center;margin-bottom:2rem">
+      <div style="font-size:.72rem;text-transform:uppercase;letter-spacing:3px;color:var(--muted);margin-bottom:.4rem">Tu candidato más afín es</div>
+      <div id="res-name" style="font-family:'Bebas Neue',sans-serif;font-size:clamp(3.5rem,12vw,7rem);letter-spacing:2px;line-height:1"></div>
+      <div id="res-sub" style="color:var(--muted);font-size:.9rem;margin-top:.3rem"></div>
+    </div>
+    <div class="surface">
+      <div class="stitle">Afinidad por candidato</div>
+      <div class="score-row"><div class="score-lbl">Abelardo</div><div class="score-bw"><div class="score-bf" id="bar-a" style="background:var(--a);width:0%"></div></div><div class="score-pct" id="pct-a" style="color:var(--a)">0%</div></div>
+      <div class="score-row"><div class="score-lbl">Paloma</div><div class="score-bw"><div class="score-bf" id="bar-p" style="background:var(--p);width:0%"></div></div><div class="score-pct" id="pct-p" style="color:var(--p)">0%</div></div>
+      <div class="score-row" style="margin-bottom:0"><div class="score-lbl">Cepeda</div><div class="score-bw"><div class="score-bf" id="bar-c" style="background:var(--c);width:0%"></div></div><div class="score-pct" id="pct-c" style="color:var(--c)">0%</div></div>
+    </div>
+    <div class="surface">
+      <div class="stitle">Por qué este candidato</div>
+      <p id="res-desc" style="font-size:.92rem;line-height:1.7;color:#c5c2bc"></p>
+      <div id="res-tags" style="margin-top:1rem"></div>
+    </div>
+    <button class="share-btn" id="btn-share" onclick="copyLink()">🔗 Copiar link para compartir</button>
+    <button class="share-btn" onclick="restart()" style="margin-top:.5rem">↺ Volver a hacer el test</button>
+    <p class="disclaimer">Cuestionario informativo. Basado en planes de gobierno publicados. Mayo 2026.</p>
+  </div>
+  <div id="screen-admin" style="display:none">
+    <div style="text-align:center;margin-bottom:2rem">
+      <div style="font-size:.7rem;text-transform:uppercase;letter-spacing:3px;color:var(--accent);margin-bottom:.3rem">Panel privado</div>
+      <h2 style="font-family:'Bebas Neue',sans-serif;font-size:2.8rem;letter-spacing:2px">RESULTADOS EN VIVO</h2>
+    </div>
+    <div class="surface" style="text-align:center;margin-bottom:1.2rem">
+      <div class="admin-stat" id="admin-total">—</div>
+      <div style="color:var(--muted);font-size:.82rem;text-transform:uppercase;letter-spacing:2px;margin-top:.3rem">Personas que han respondido</div>
+    </div>
+    <div class="surface">
+      <div class="stitle">Distribución de afinidad</div>
+      <div id="admin-bars"></div>
+    </div>
+    <div class="surface">
+      <div class="stitle">Respuestas individuales</div>
+      <div id="admin-table"></div>
+    </div>
+    <button class="share-btn" id="btn-share-admin" onclick="copyLink()">🔗 Copiar link para compartir</button>
+    <button class="share-btn" onclick="loadAdmin()" style="margin-top:.5rem">↻ Actualizar</button>
+    <button class="share-btn" onclick="restart()" style="margin-top:.5rem">← Volver al cuestionario</button>
+    <button class="share-btn" onclick="resetData()" style="margin-top:.5rem;color:#e84c3d;border-color:rgba(232,76,61,.2)">🗑 Borrar todos los datos</button>
+    <p class="disclaimer">Panel privado · Datos anónimos y agregados · Mayo 2026</p>
+  </div>
+</div>
+<script>
+const MASTER_KEY = "$2a$10$RTfmSC0GxqtJ.SwSJqJaguA2TDeegKIZD9a2ikFtPWhjm8up7z1ny";
+const BASE = "https://api.jsonbin.io/v3";
+let BIN_ID = localStorage.getItem("quiz_bin_id") || null;
+const QS = [
+  { tag:"🔒 Seguridad", text:"¿Cómo cree que Colombia debe combatir el crimen organizado y los grupos armados?", opts:[
+    { t:"Con paz negociada y transformación social: atacar las causas profundas de la violencia.", s:[0,0,3] },
+    { t:"Con mano dura total: ofensiva militar inmediata, sin negociaciones, capturando cabecillas en 90 días.", s:[3,1,0] },
+    { t:"Con seguridad reforzada: más policías y militares con tecnología, pero también recuperación comunitaria.", s:[1,3,0] },
+  ]},
+  { tag:"💰 Economía", text:"¿Qué modelo económico le genera más confianza para Colombia?", opts:[
+    { t:"Estado austero y competitivo: sector privado como motor, formalización laboral y digitalización pública.", s:[1,3,0] },
+    { t:"Revolución agraria, protección del salario vital y banca pública para erradicar la pobreza extrema.", s:[0,0,3] },
+    { t:"Reducir impuestos a empresas, atraer inversión extranjera y achicar el tamaño del Estado.", s:[3,1,0] },
+  ]},
+  { tag:"⚡ Energía", text:"¿Cuál es su postura frente a la exploración de petróleo, gas y fracking?", opts:[
+    { t:"Avanzar decididamente hacia energías renovables y reducir la dependencia de los combustibles fósiles.", s:[0,0,3] },
+    { t:"Explorar y producir más: fracking con supervisión científica, rescatar Ecopetrol y garantizar soberanía energética.", s:[3,1,0] },
+    { t:"Garantizar abastecimiento a largo plazo con una transición energética gradual.", s:[1,3,0] },
+  ]},
+  { tag:"🏥 Salud", text:"¿Qué prioridad le daría al sistema de salud en los primeros meses?", opts:[
+    { t:"Intervención de choque con Puesto de Mando Unificado: atender citas represadas y expandir telemedicina.", s:[0,3,0] },
+    { t:"Inversión inmediata para pagar deudas al personal médico y llevar medicamentos al hogar del paciente.", s:[3,0,0] },
+    { t:"Reforma estructural del sistema, priorizando los derechos de los más vulnerables y comunidades rurales.", s:[0,0,3] },
+  ]},
+  { tag:"📚 Educación", text:"¿Cómo imagina la educación del futuro en Colombia?", opts:[
+    { t:"Bilingüismo desde preescolar, formación dual con empresas, medio millón de becas en IA y reforma al Icetex.", s:[0,3,0] },
+    { t:"Estado garantizando permanencia estudiantil con apoyos económicos directos y educación superior gratuita.", s:[0,0,3] },
+    { t:"Con subsidios a familias para elegir libremente el colegio y tecnología para zonas rurales.", s:[3,0,0] },
+  ]},
+  { tag:"🌾 Campo y tierras", text:"¿Qué posición tiene frente al agro y las tierras en Colombia?", opts:[
+    { t:"Campo seguro y competitivo: crédito barato para campesinos y alianzas entre pequeños y grandes productores.", s:[0,3,0] },
+    { t:"Más inversión en vías y alianzas público-privadas para el campo, sin redistribución forzada de tierras.", s:[3,1,0] },
+    { t:"Redistribución y formalización masiva de tierras para convertir a Colombia en potencia agroalimentaria.", s:[0,0,3] },
+  ]},
+  { tag:"🏛️ Tamaño del Estado", text:"¿Qué piensa sobre el tamaño y el rol del Estado colombiano?", opts:[
+    { t:"El Estado debe reducirse al menos un 25%: menos burocracia, más eficiencia y menos gasto corriente.", s:[3,1,0] },
+    { t:"Un Estado activo que garantice derechos y profundice las transformaciones sociales ya iniciadas.", s:[0,0,3] },
+    { t:"Estado digitalizado con IA, transparencia total y resultados medibles. Menos burocracia, más gestión.", s:[0,3,0] },
+  ]},
+  { tag:"🕊️ Paz y negociación", text:"¿Cuál es su postura frente a los diálogos de paz con grupos armados ilegales?", opts:[
+    { t:"La paz negociada es la única salida duradera; hay que atacar las causas estructurales del conflicto.", s:[0,0,3] },
+    { t:"Diálogos con condiciones estrictas: sometimiento a la justicia, sin impunidad y cese de hostilidades.", s:[0,3,0] },
+    { t:"No hay negociación posible con quienes no cumplan: primero rendición, después se puede hablar.", s:[3,0,0] },
+  ]},
+  { tag:"⚖️ Corrupción", text:"¿Cómo combatiría la corrupción en el Estado colombiano?", opts:[
+    { t:"Con blockchain en contratación, auditorías automatizadas y tableros públicos en tiempo real.", s:[0,3,0] },
+    { t:"Con un Sistema Nacional contra la Macrocorrupción y una revolución ética desde la ciudadanía.", s:[0,0,3] },
+    { t:"Con disciplina fiscal estricta, reducción del Estado y menos oportunidades para el clientelismo.", s:[3,1,0] },
+  ]},
+  { tag:"🗺️ Rumbo del país", text:"¿Qué frase describe mejor la Colombia que usted quiere construir?", opts:[
+    { t:"Un país más grande, competitivo y moderno, con firmeza institucional y corazón social.", s:[0,3,0] },
+    { t:"Un país con orden, disciplina y mano firme que recupere el control del territorio sin rodeos.", s:[3,0,0] },
+    { t:"Un país que profundice el cambio histórico, con justicia social, paz duradera y poder del pueblo.", s:[0,0,3] },
+  ]},
+];
+const DESC = {
+  abelardo:{ name:"ABELARDO", sub:"De la Espriella — Firmes por la Patria", color:"var(--a)", cls:"abelardo",
+    desc:"Tus respuestas se alinean con una visión de autoridad firme, reducción del aparato burocrático, mano dura contra el crimen sin concesiones y reactivación económica vía inversión privada.",
+    tags:["Mano dura","Menos Estado","Inversión privada","Sin negociación","Soberanía energética"] },
+  paloma:{ name:"PALOMA", sub:"Valencia — Centro Democrático", color:"var(--p)", cls:"paloma",
+    desc:"Tu perfil combina autoridad institucional con modernización y eficiencia. Valoras la seguridad reforzada, el uso de tecnología en el gobierno y la competitividad económica.",
+    tags:["Seguridad total","Estado digital","Competitividad","Modernización","Firmeza institucional"] },
+  cepeda:{ name:"CEPEDA", sub:"Castro — Pacto Histórico", color:"var(--c)", cls:"cepeda",
+    desc:"Tus prioridades están en la justicia social, la paz negociada, la redistribución de tierras y profundizar las reformas sociales del gobierno Petro.",
+    tags:["Paz negociada","Reforma agraria","Justicia social","Revolución ética","Transformación"] },
+};
+let userName="", cur=0, answers=Array(QS.length).fill(null), tapCount=0, tapTimer=null;
+async function getBinId() {
+  if (BIN_ID) return BIN_ID;
+  const r = await fetch(`${BASE}/b`, {
+    method:"POST",
+    headers:{ "Content-Type":"application/json", "X-Master-Key": MASTER_KEY, "X-Bin-Name":"quiz-colombia-2026", "X-Private":"false" },
+    body: JSON.stringify({ respuestas:[], totales:{ abelardo:0, paloma:0, cepeda:0, total:0 } })
+  });
+  const d = await r.json();
+  BIN_ID = d.metadata.id;
+  localStorage.setItem("quiz_bin_id", BIN_ID);
+  return BIN_ID;
+}
+async function readBin() {
+  const id = await getBinId();
+  const r = await fetch(`${BASE}/b/${id}/latest`, { headers:{ "X-Master-Key": MASTER_KEY } });
+  const d = await r.json();
+  return d.record;
+}
+async function writeBin(data) {
+  const id = await getBinId();
+  await fetch(`${BASE}/b/${id}`, {
+    method:"PUT",
+    headers:{ "Content-Type":"application/json", "X-Master-Key": MASTER_KEY },
+    body: JSON.stringify(data)
+  });
+}
+function show(id) {
+  ["screen-name","screen-quiz","screen-result","screen-admin"].forEach(s => {
+    document.getElementById(s).style.display = s===id ? "block" : "none";
+  });
+}
+document.getElementById("name-input").addEventListener("keydown", e => { if(e.key==="Enter") startQuiz(); });
+function startQuiz() {
+  const v = document.getElementById("name-input").value.trim();
+  if (!v) { document.getElementById("name-input").style.borderColor="var(--a)"; return; }
+  userName = v;
+  show("screen-quiz");
+  renderQ();
+}
+function renderQ() {
+  const q = QS[cur];
+  document.getElementById("q-label").textContent = `Pregunta ${cur+1} de ${QS.length}`;
+  document.getElementById("q-tag-top").textContent = q.tag;
+  document.getElementById("q-tag").textContent = q.tag;
+  document.getElementById("q-text").textContent = q.text;
+  document.getElementById("prog").style.width = `${((cur+1)/QS.length)*100}%`;
+  const el = document.getElementById("opts");
+  el.innerHTML = "";
+  q.opts.forEach((o,i) => {
+    const b = document.createElement("button");
+    b.className = "opt" + (answers[cur]===i ? " sel" : "");
+    b.textContent = o.t;
+    b.onclick = () => selectOpt(i);
+    el.appendChild(b);
+  });
+  document.getElementById("btn-back").disabled = cur===0;
+  const nb = document.getElementById("btn-next");
+  if (answers[cur]!==null) { nb.classList.add("show"); nb.textContent = cur===QS.length-1 ? "Ver mi resultado ✓" : "Siguiente →"; }
+  else { nb.classList.remove("show"); }
+  const card = document.getElementById("card");
+  card.style.animation="none"; card.offsetHeight; card.style.animation="slideIn .4s cubic-bezier(.4,0,.2,1)";
+}
+function selectOpt(i) {
+  answers[cur]=i;
+  document.querySelectorAll(".opt").forEach((b,idx)=>b.classList.toggle("sel",idx===i));
+  const nb=document.getElementById("btn-next");
+  nb.classList.add("show");
+  nb.textContent=cur===QS.length-1?"Ver mi resultado ✓":"Siguiente →";
+}
+function goNext() { if(answers[cur]===null)return; if(cur<QS.length-1){cur++;renderQ();}else computeResult(); }
+function goBack() { if(cur>0){cur--;renderQ();} }
+async function computeResult() {
+  const t=[0,0,0];
+  answers.forEach((a,qi)=>{ if(a!==null) QS[qi].opts[a].s.forEach((s,i)=>t[i]+=s); });
+  const sum=t.reduce((a,b)=>a+b,0)||1;
+  const p=t.map(v=>Math.round((v/sum)*100));
+  const keys=["abelardo","paloma","cepeda"];
+  let w=0; if(t[1]>t[w])w=1; if(t[2]>t[w])w=2;
+  const wk=keys[w]; const d=DESC[wk];
+  document.getElementById("res-name").textContent=d.name;
+  document.getElementById("res-name").style.color=d.color;
+  document.getElementById("res-sub").textContent=d.sub;
+  document.getElementById("res-desc").textContent=d.desc;
+  document.getElementById("res-tags").innerHTML=d.tags.map(tg=>`<span class="pill" style="background:${d.color}25;color:${d.color};border:1px solid ${d.color}44">${tg}</span>`).join("");
+  show("screen-result");
+  setTimeout(()=>{
+    [["a",p[0]],["p",p[1]],["c",p[2]]].forEach(([k,v])=>{
+      document.getElementById("bar-"+k).style.width=v+"%";
+      document.getElementById("pct-"+k).textContent=v+"%";
+    });
+  },300);
+  try {
+    const data=await readBin();
+    data.respuestas=data.respuestas||[];
+    data.totales=data.totales||{abelardo:0,paloma:0,cepeda:0,total:0};
+    data.respuestas.push({nombre:userName,resultado:wk,pcts:{abelardo:p[0],paloma:p[1],cepeda:p[2]},fecha:new Date().toLocaleString("es-CO")});
+    data.totales[wk]++;
+    data.totales.total++;
+    await writeBin(data);
+  } catch(e){console.error("Error guardando",e);}
+}
+document.getElementById("flag").addEventListener("click",()=>{
+  tapCount++;
+  if(tapTimer)clearTimeout(tapTimer);
+  if(tapCount>=5){tapCount=0;show("screen-admin");loadAdmin();}
+  else{tapTimer=setTimeout(()=>tapCount=0,2000);}
+});
+async function loadAdmin() {
+  document.getElementById("admin-total").textContent="...";
+  document.getElementById("admin-bars").innerHTML="";
+  document.getElementById("admin-table").innerHTML="";
+  try {
+    const data=await readBin();
+    const tot=data.totales||{abelardo:0,paloma:0,cepeda:0,total:0};
+    document.getElementById("admin-total").textContent=tot.total;
+    const cd=[["Abelardo","abelardo","var(--a)"],["Paloma","paloma","var(--p)"],["Iván Cepeda","cepeda","var(--c)"]];
+    const top=cd.reduce((best,c)=>(tot[c[1]]||0)>(tot[best[1]]||0)?c:best,cd[0]);
+    document.getElementById("admin-bars").innerHTML=cd.map(([n,k,col])=>{
+      const count=tot[k]||0;
+      const pct=tot.total?Math.round((count/tot.total)*100):0;
+      const isTop=k===top[1]&&tot.total>0;
+      return `<div style="margin-bottom:1.3rem">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.4rem">
+          <span style="font-size:.9rem;font-weight:600">${n}${isTop?'<span class="leader-badge" style="background:'+col+'30;color:'+col+'">LÍDER</span>':''}</span>
+          <span style="color:${col};font-weight:700">${count} <span style="color:var(--muted);font-size:.75rem">(${pct}%)</span></span>
+        </div>
+        <div class="score-bw"><div class="score-bf" style="background:${col};width:${pct}%"></div></div>
+      </div>`;
+    }).join("");
+    const resps=(data.respuestas||[]).slice().reverse();
+    if(resps.length===0){
+      document.getElementById("admin-table").innerHTML='<div class="empty">Aún no hay respuestas</div>';
+    } else {
+      document.getElementById("admin-table").innerHTML=`
+        <table class="resp-table">
+          <tr><th>Nombre</th><th>Resultado</th><th>A%</th><th>P%</th><th>C%</th><th>Fecha</th></tr>
+          ${resps.map(r=>`<tr>
+            <td>${r.nombre||"—"}</td>
+            <td><span class="badge ${r.resultado}">${r.resultado.charAt(0).toUpperCase()+r.resultado.slice(1)}</span></td>
+            <td style="color:var(--a)">${r.pcts?.abelardo??0}%</td>
+            <td style="color:var(--p)">${r.pcts?.paloma??0}%</td>
+            <td style="color:var(--c)">${r.pcts?.cepeda??0}%</td>
+            <td style="color:var(--muted)">${r.fecha||""}</td>
+          </tr>`).join("")}
+        </table>`;
+    }
+  } catch(e){document.getElementById("admin-total").textContent="Error";console.error(e);}
+}
+async function resetData() {
+  if(!confirm("¿Borrar todos los datos? Esta acción no se puede deshacer."))return;
+  await writeBin({respuestas:[],totales:{abelardo:0,paloma:0,cepeda:0,total:0}});
+  loadAdmin();
+}
+function copyLink() {
+  navigator.clipboard.writeText(window.location.href).catch(()=>{});
+  const btn=event.target;
+  const orig=btn.textContent;
+  btn.textContent="✓ Link copiado — ¡compártelo!";
+  btn.style.color="var(--accent)";
+  setTimeout(()=>{btn.textContent=orig;btn.style.color="";},2500);
+}
+function restart() {
+  cur=0;answers=Array(QS.length).fill(null);userName="";
+  document.getElementById("name-input").value="";
+  [["a"],["p"],["c"]].forEach(([k])=>{
+    document.getElementById("bar-"+k).style.width="0%";
+    document.getElementById("pct-"+k).textContent="0%";
+  });
+  show("screen-name");
+}
+</script>
+</body>
+</html>
