@@ -68,6 +68,7 @@
   .badge.paloma { background:rgba(61,142,232,.15); color:var(--p); }
   .badge.cepeda { background:rgba(61,232,160,.15); color:var(--c); }
   .empty { color:var(--muted); font-size:.9rem; text-align:center; padding:2rem; }
+  .bin-id-box { background:#0a0a0c; border:1px solid var(--accent); border-radius:8px; padding:.75rem 1rem; font-family:monospace; font-size:.8rem; color:var(--accent); word-break:break-all; margin-top:.75rem; }
 </style>
 </head>
 <body>
@@ -143,6 +144,10 @@
     <div class="surface">
       <div class="stitle">Respuestas individuales</div>
       <div id="admin-table"></div>
+    </div>
+    <div class="surface">
+      <div class="stitle">🔧 ID del bin (comparte con el desarrollador)</div>
+      <div class="bin-id-box" id="bin-id-display">cargando...</div>
     </div>
     <button class="share-btn" id="btn-share-admin" onclick="copyLink()">🔗 Copiar link para compartir</button>
     <button class="share-btn" onclick="loadAdmin()" style="margin-top:.5rem">↻ Actualizar</button>
@@ -330,6 +335,8 @@ async function loadAdmin() {
   document.getElementById("admin-total").textContent="...";
   document.getElementById("admin-bars").innerHTML="";
   document.getElementById("admin-table").innerHTML="";
+  const id = await getBinId();
+  document.getElementById("bin-id-display").textContent = id;
   try {
     const data=await readBin();
     const tot=data.totales||{abelardo:0,paloma:0,cepeda:0,total:0};
