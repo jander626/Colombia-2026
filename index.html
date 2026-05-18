@@ -389,6 +389,7 @@ function restart() {
   });
   show("screen-name");
 }
+if (new URLSearchParams(window.location.search).has('admin')) { show("screen-admin"); loadAdmin(); }
 </script>
 </body>
 </html>
