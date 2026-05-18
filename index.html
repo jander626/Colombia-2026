@@ -146,6 +146,7 @@
     </div>
     <button class="share-btn" id="btn-share-admin" onclick="copyLink()">🔗 Copiar link para compartir</button>
     <button class="share-btn" onclick="loadAdmin()" style="margin-top:.5rem">↻ Actualizar</button>
+    <button class="share-btn" onclick="mergeBins()" style="margin-top:.5rem;color:#3de8a0;border-color:rgba(61,232,160,.3)">⬇ Recuperar respuestas anteriores</button>
     <button class="share-btn" onclick="restart()" style="margin-top:.5rem">← Volver al cuestionario</button>
     <button class="share-btn" onclick="resetData()" style="margin-top:.5rem;color:#e84c3d;border-color:rgba(232,76,61,.2)">🗑 Borrar todos los datos</button>
     <p class="disclaimer">Panel privado · Datos anónimos y agregados · Mayo 2026</p>
@@ -155,6 +156,7 @@
 const MASTER_KEY = "$2a$10$RTfmSC0GxqtJ.SwSJqJaguA2TDeegKIZD9a2ikFtPWhjm8up7z1ny";
 const BASE = "https://api.jsonbin.io/v3";
 const BIN_ID = "6a0a6ed5adc21f119ab6d8a3";
+const OLD_BINS = ["6a0a770ec0954111d83c3b6f","6a0a74a3250b1311c3670d0c"];
 const QS = [
   { tag:"🔒 Seguridad", text:"¿Cómo cree que Colombia debe combatir el crimen organizado y los grupos armados?", opts:[
     { t:"Con paz negociada y transformación social: atacar las causas profundas de la violencia.", s:[0,0,3] },
@@ -219,8 +221,8 @@ const DESC = {
     tags:["Paz negociada","Reforma agraria","Justicia social","Revolución ética","Transformación"] },
 };
 let userName="", cur=0, answers=Array(QS.length).fill(null), tapCount=0, tapTimer=null;
-async function readBin() {
-  const r = await fetch(`${BASE}/b/${BIN_ID}/latest`, { headers:{ "X-Master-Key": MASTER_KEY } });
+async function readBin(id=BIN_ID) {
+  const r = await fetch(`${BASE}/b/${id}/latest`, { headers:{ "X-Master-Key": MASTER_KEY } });
   const d = await r.json();
   return d.record;
 }
@@ -230,6 +232,42 @@ async function writeBin(data) {
     headers:{ "Content-Type":"application/json", "X-Master-Key": MASTER_KEY },
     body: JSON.stringify(data)
   });
+}
+async function mergeBins() {
+  const btn = event.target;
+  btn.textContent = "⏳ Recuperando...";
+  btn.style.pointerEvents = "none";
+  try {
+    const main = await readBin();
+    main.respuestas = main.respuestas || [];
+    main.totales = main.totales || {abelardo:0,paloma:0,cepeda:0,total:0};
+    const existingKeys = new Set(main.respuestas.map(r => r.nombre + r.fecha));
+    let added = 0;
+    for (const id of OLD_BINS) {
+      try {
+        const old = await readBin(id);
+        const resps = old.respuestas || [];
+        for (const r of resps) {
+          const key = r.nombre + r.fecha;
+          if (!existingKeys.has(key)) {
+            main.respuestas.push(r);
+            main.totales[r.resultado] = (main.totales[r.resultado] || 0) + 1;
+            main.totales.total = (main.totales.total || 0) + 1;
+            existingKeys.add(key);
+            added++;
+          }
+        }
+      } catch(e) { console.warn("Bin no encontrado:", id); }
+    }
+    await writeBin(main);
+    btn.textContent = `✓ ${added} respuesta(s) recuperada(s)`;
+    btn.style.color = "var(--c)";
+    setTimeout(() => loadAdmin(), 800);
+  } catch(e) {
+    btn.textContent = "✗ Error al recuperar";
+    btn.style.color = "var(--a)";
+    btn.style.pointerEvents = "auto";
+  }
 }
 function show(id) {
   ["screen-name","screen-quiz","screen-result","screen-admin"].forEach(s => {
