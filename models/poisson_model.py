@@ -18,7 +18,7 @@ class DixonColesModel:
         self._attack = {}
         self._defence = {}
         self._home_adv = 0.25
-        self._rho = -0.1
+        self._rho = 0.0
         # Factor multiplicativo por liga (corrige sesgo de base rate)
         # Se calcula post-fit: league_factor = goles_reales_liga / goles_predichos_liga
         self._league_factors: dict[str, float] = {}
@@ -149,7 +149,7 @@ class DixonColesModel:
             np.zeros(n_free),   # attack libre
             np.zeros(n_free),   # defence libre
             [0.25],             # home advantage
-            [-0.1],             # rho
+            [0.0],              # rho
         ])
 
         # L-BFGS-B: soporta bounds nativamente, no requiere cómputo de Jacobiano de restricciones.
