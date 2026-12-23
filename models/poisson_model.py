@@ -18,7 +18,7 @@ class DixonColesModel:
         self._attack = {}
         self._defence = {}
         self._home_adv = 0.25
-        self._rho = -0.1
+        self._rho = 0.0
 
     def _time_weight(self, days_ago: float) -> float:
         return np.exp(-self.xi * days_ago)
@@ -136,7 +136,7 @@ class DixonColesModel:
             np.zeros(n_free),   # attack libre
             np.zeros(n_free),   # defence libre
             [0.25],             # home advantage
-            [-0.1],             # rho
+            [0.0],              # rho
         ])
 
         # L-BFGS-B: soporta bounds nativamente, no requiere cómputo de Jacobiano de restricciones.

@@ -215,17 +215,31 @@ def fetch_and_save_all_odds() -> dict:
 
 
 def get_best_odds_by_market(db, match_id: int) -> dict:
-    """Retorna la mejor cuota por mercado para un partido dado."""
+    """Retorna la mejor cuota por mercado para un partido dado, usando solo las cuotas más recientes."""
     from database.models import Odds
     from sqlalchemy import func
 
     results = {}
     markets = ["over_2.5", "under_2.5", "btts_yes", "btts_no", "1x2_home", "1x2_draw", "1x2_away"]
 
+    # Find the most recent capture time for this match across all markets
+    latest_capture = (
+        db.query(func.max(Odds.captured_at))
+        .filter(Odds.match_id == match_id)
+        .scalar()
+    )
+
+    if latest_capture is None:
+        return results
+
     for market in markets:
         best = (
             db.query(Odds)
-            .filter(Odds.match_id == match_id, Odds.market == market)
+            .filter(
+                Odds.match_id == match_id,
+                Odds.market == market,
+                Odds.captured_at == latest_capture,
+            )
             .order_by(Odds.odds_value.desc())
             .first()
         )
